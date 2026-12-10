@@ -1727,91 +1727,75 @@ function exportCsv() {
 async function resetDataFlow() {
   const today = new Date();
   const { dlg, done } = mountDialog(html`
-    <form class="space-y-4 p-5" novalidate>
+    <div class="space-y-4 p-5">
       <h2 id="dlg-title" class="text-lg font-semibold">Delete transactions by date</h2>
       <p class="text-sm muted">Select how many months back to delete. All transactions in the selected period will be permanently removed.</p>
       <div>
         <label class="field-label" for="reset-months">Delete transactions from the last</label>
-        <div class="flex items-end gap-2">
-          <select id="reset-months" class="input flex-1" required>
-            <option value="">—</option>
-            <option value="1">1 month</option>
-            <option value="3">3 months</option>
-            <option value="6">6 months</option>
-            <option value="12">12 months</option>
-            <option value="24">24 months</option>
-            <option value="all">ALL DATA</option>
-          </select>
-        </div>
+        <select id="reset-months" class="input" required>
+          <option value="">—</option>
+          <option value="1">1 month</option>
+          <option value="3">3 months</option>
+          <option value="6">6 months</option>
+          <option value="12">12 months</option>
+          <option value="24">24 months</option>
+          <option value="all">ALL DATA</option>
+        </select>
       </div>
-      <div id="reset-preview" class="p-3 bg-rose-50 dark:bg-rose-950 rounded border border-rose-200 dark:border-rose-800 text-sm hidden">
+      <div id="reset-preview" class="p-3 bg-rose-50 dark:bg-rose-950 rounded border border-rose-200 dark:border-rose-800 text-sm hidden" aria-live="polite">
         <p class="font-medium mb-1" id="reset-count"></p>
         <p id="reset-dates" class="text-xs muted"></p>
       </div>
-      <p id="reset-error" role="alert" class="text-sm font-medium text-rose-700 dark:text-rose-300 min-h-5"></p>
       <div class="flex justify-end gap-2">
         <button type="button" class="btn-secondary" data-close="">Cancel</button>
-        <button type="submit" id="reset-confirm" class="btn-danger" disabled>Delete</button>
+        <button type="button" id="reset-confirm" class="btn-danger" data-close="delete" disabled>Delete…</button>
       </div>
-    </form>`);
+    </div>`);
 
   const monthsEl = $('#reset-months', dlg);
   const previewEl = $('#reset-preview', dlg);
   const countEl = $('#reset-count', dlg);
   const datesEl = $('#reset-dates', dlg);
-  const errorEl = $('#reset-error', dlg);
   const confirmEl = $('#reset-confirm', dlg);
 
+  // The period chosen and what it covers. The preview and the delete use this same selection.
+  // Dates compare as 'YYYY-MM-DD' strings, like everywhere else; '' (ALL DATA) is before every date.
+  let chosen = null;
   function updatePreview() {
-    const months = parseInt(monthsEl.value, 10);
-    if (!months && monthsEl.value !== 'all') {
+    const value = monthsEl.value;
+    if (!value) {
+      chosen = null;
       previewEl.classList.add('hidden');
       confirmEl.disabled = true;
       return;
     }
-
-    const cutoff = months === 0 ? new Date(0) : new Date(today.getFullYear(), today.getMonth() - months, today.getDate());
-    const all = store.getTransactions();
-    const toDelete = all.filter((t) => new Date(t.date) >= cutoff && !t.deleted);
-
-    countEl.textContent = `${plural(toDelete.length, 'transaction')} will be deleted`;
-    if (months === 'all' || !months) {
-      datesEl.textContent = 'Entire database';
-    } else {
-      datesEl.textContent = `From ${cutoff.toLocaleDateString()} onwards`;
-    }
+    const from = value === 'all' ? '' : toDateStr(new Date(today.getFullYear(), today.getMonth() - Number(value), today.getDate()));
+    const toDelete = store.getTransactions().filter((t) => !t.deleted && t.date >= from);
+    chosen = { from, toDelete };
+    countEl.textContent = toDelete.length ? `${plural(toDelete.length, 'transaction')} will be deleted` : 'No transactions in this period';
+    datesEl.textContent = from ? `From ${fmtFull.format(dateFromStr(from))} onwards` : 'Every date';
     previewEl.classList.remove('hidden');
-    confirmEl.disabled = false;
+    confirmEl.disabled = toDelete.length === 0;
   }
-
   monthsEl.addEventListener('change', updatePreview);
 
-  dlg.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    try {
-      const months = parseInt(monthsEl.value, 10);
-      if (!months && monthsEl.value !== 'all') throw new Error('Select a time period');
-
-      const cutoff = monthsEl.value === 'all' ? new Date(0) : new Date(today.getFullYear(), today.getMonth() - months, today.getDate());
-      const all = store.getTransactions();
-      const toDelete = all.filter((t) => new Date(t.date) >= cutoff && !t.deleted);
-
-      if (!toDelete.length) throw new Error('No transactions to delete in this period');
-
-      // Show final confirmation
-      if (!confirm(`Delete ${toDelete.length} transaction${toDelete.length === 1 ? '' : 's'}? This cannot be undone.`)) return;
-
-      // Repayments go before the loans they pay back: a loan with live repayments can't be deleted.
-      const ordered = [...toDelete].sort((a, b) => Number(loans.isLoanEntry(a)) - Number(loans.isLoanEntry(b)));
-      for (const t of ordered) store.deleteTransaction(t.id);
-      toast(`Deleted ${plural(toDelete.length, 'transaction')}`);
-      renderMonth();
-      done();
-    } catch (err) {
-      if (isFriendly(err)) errorEl.textContent = err.message;
-      else throw err;
-    }
+  // As with Replace on import: this dialog closes, then the app's own confirmation asks once more.
+  if ((await done) !== 'delete' || !chosen?.toDelete.length) return;
+  const n = chosen.toDelete.length;
+  const which = chosen.from ? `Every transaction dated ${fmtFull.format(dateFromStr(chosen.from))} or later` : 'Every transaction';
+  const sure = await confirmDialog({
+    title: `Delete ${plural(n, 'transaction')}?`,
+    message: `${which} will be deleted. This can't be undone, so export a backup first if you might need them.`,
+    confirmLabel: `Delete ${plural(n, 'transaction')}`,
+    danger: true,
   });
+  if (!sure) return;
+
+  // Repayments go before the loans they pay back: a loan with live repayments can't be deleted.
+  const ordered = [...chosen.toDelete].sort((a, b) => Number(loans.isLoanEntry(a)) - Number(loans.isLoanEntry(b)));
+  if (guard(() => { for (const t of ordered) store.deleteTransaction(t.id); return true; })) {
+    toast(`Deleted ${plural(n, 'transaction')}`);
+  }
 }
 
 const MAX_IMPORT_BYTES = 25 * 1024 * 1024;

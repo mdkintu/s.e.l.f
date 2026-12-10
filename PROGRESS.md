@@ -44,7 +44,7 @@ Design: `docs/superpowers/specs/2026-12-10-loan-tracking-design.md`
 ✅ **Settings:** Currency, privacy mode, theme, categories, encryption, auto-lock, sync, data management
 
 ### Data Management
-✅ Delete transactions by period (last 1/3/6/12/24 months or ALL) (`resetDataFlow()`)  
+✅ Delete transactions by period (last 1/3/6/12/24 months or ALL) (`resetDataFlow()`), confirmed with the app's own dialog  
 ✅ Export: JSON (unencrypted), CSV (unencrypted, opens in Excel), .self (encrypted, only when encryption is on)  
 ✅ Import: JSON or .self backup, merge or replace  
 ✅ Undo: restore a soft-deleted transaction from the toast
@@ -117,7 +117,6 @@ Design: `docs/superpowers/specs/2026-12-10-loan-tracking-design.md`
 |-------|--------|-----------|
 | Excel import incomplete (21 months) | ⏳ In progress | Only use September verified |
 | No recurring transactions | ⏳ TODO | Add each by hand |
-| "Delete transactions by date" uses the browser's `confirm()`, unlike the rest of the app's dialogs | Minor | - |
 | On Namecheap, `_headers`/`vercel.json` are ignored, so the workers get no CSP header | ⏳ TODO: add an `.htaccess` rule | Each worker's own fetch guard still applies |
 | A device still running the old app drops loan details if it edits a loan entry | After deploy | Reload the app on every device |
 | `sync.test.mjs` "the server only ever receives ciphertext" timed out once under full-suite load | Flaky (timing) | Rerun |
