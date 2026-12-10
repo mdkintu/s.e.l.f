@@ -1,0 +1,133 @@
+# S.E.L.F System State Summary
+
+**Last Updated:** 2026-12-10 (checked against the code at commit `2ee7812`)
+
+## Tech Stack
+- **Language:** Vanilla JavaScript, ES modules, no build step
+- **Storage:** localStorage only (the encrypted vault is stored there too). No IndexedDB.
+- **Crypto:** PBKDF2-SHA256 (key derivation) + AES-GCM-256 (encryption). Needs https or localhost.
+- **Optional Sync:** Supabase (Row Level Security, E2E encrypted, runs in `sync-worker.js`)
+- **Optional AI:** on-device summary with Transformers.js (vendored), model downloaded from Hugging Face only after the user agrees (`ai-worker.js`)
+- **UI:** Tailwind via pinned CDN (3.4.17), styles inline in `index.html`. Light/dark/system themes.
+- **Architecture:** Local-first; core works with no network after first load
+
+## Completed Features (v1.0)
+
+### Core Transactions
+✅ Add income/expense with categories + subcategories + notes + dates  
+✅ Edit a transaction: pencil button → dialog (`editTransaction()` → `store.updateTransaction()`)  
+✅ Delete with soft-delete + Undo toast  
+✅ Negative amounts (`-500` for refunds/reversals)  
+✅ Amounts stored as whole numbers in minor units; any non-zero value, positive or negative
+
+### Categories & Organization
+✅ Hierarchical categories (main + subcategories with emoji, color)  
+✅ Built-in defaults + custom categories  
+✅ Hide/show categories (hidden ones leave the entry form but keep their label in history)  
+✅ Move subcategories between parents (`schema.moveSubcategoryToParent()`)  
+✅ Delete custom categories (only when no transaction uses them)  
+✅ Reset categories to defaults
+
+### Views
+✅ **Add:** Transaction entry form  
+✅ **Month:** previous/next month, totals (income, expenses excl. savings, savings & investments, net), filter by type and main category. No calendar and no text search.  
+✅ **Insights:** Income vs. expenses, trends, unusual transactions, top categories, charts, optional on-device AI summary  
+✅ **Settings:** Currency, privacy mode, theme, categories, encryption, auto-lock, sync, data management
+
+### Data Management
+✅ Delete transactions by period (last 1/3/6/12/24 months or ALL) (`resetDataFlow()`)  
+✅ Export: JSON (unencrypted), CSV (unencrypted, opens in Excel), .self (encrypted, only when encryption is on)  
+✅ Import: JSON or .self backup, merge or replace  
+✅ Undo: restore a soft-deleted transaction from the toast
+
+### Security & Privacy
+✅ End-to-end encryption with user passphrase  
+✅ Privacy mode: hides all amounts on screen  
+✅ Auto-lock after inactivity (1/5/15/30 min or never)  
+✅ Change passphrase  
+✅ Lock/unlock manually
+
+## Critical Files
+
+| File | Purpose |
+|------|---------|
+| `js/app.js` | UI, event handlers, forms, dialogs (2430 lines) |
+| `js/store.js` | Data persistence, validation, backup import/export (1068 lines) |
+| `js/schema.js` | Category tree, move/add/remove categories (417 lines) |
+| `js/money.js` | Amount parsing, formatting, currency handling (189 lines) |
+| `js/insights.js` | Analytics, trends, unusual detection, AI prompt (776 lines) |
+| `js/charts.js` | SVG chart rendering (130 lines) |
+| `js/crypto.js` | Key derivation, sealing/unsealing the vault (270 lines) |
+| `js/backup.js` | CSV builder + file download helper (55 lines) |
+| `js/sync.js`, `js/sync-worker.js`, `js/sync-config.js` | Supabase sync (config points at a real project) |
+| `js/ai-worker.js` | On-device AI model, with its own network guard |
+| `index.html` | Page structure, CSP meta tag, Tailwind styles (172 lines) |
+| `_headers`, `vercel.json` | Per-worker CSP headers (Netlify/Vercel only) |
+| `tests/*.test.mjs` | 168 Node tests, all passing: logic, crypto, insights, sync, SQL |
+
+## Recent Changes (2026-09-21 to 22)
+
+### Bug Fixes
+- Fixed hide/show toggle not persisting (added `renderSettings()` call to toggle-item handler)
+- Fixed delete button appearing enabled when category has transactions (added `disabled` attr)
+
+### New Features
+1. **Move Subcategory** (`schema.moveSubcategoryToParent()`) - consolidate duplicates
+2. **Delete by period** (`resetDataFlow()`) - Settings → Data Management
+3. **Negative Amounts** - sign parsing + store validation + display handling
+   - `money.js`: `parseAmount()` accepts `^-?[\d.,]+$`
+   - `store.js`: validation rejects only `amount === 0`
+   - `app.js`: `amountHtml()` drops the +/- prefix when the amount is already negative
+   - `tests/logic.test.mjs`: updated for negative amounts (2026-12-10)
+
+## Next Sprint
+
+### High Priority
+1. **Multi-month Excel Import**: only September verified so far; 21 months to bring in
+   - There is no Excel import code in this repo. Record where the September import was done.
+   - Map every Excel category name to an app category
+   - Test: every month imports with the right totals
+
+### Medium Priority (Polish)
+2. Recurring transactions (daily/weekly/monthly)
+3. Budget setting + alerts
+4. Native Excel (.xlsx) export (CSV export already exists)
+5. Text search, and filtering by date range across months (type/category filters exist within a month)
+6. Mobile responsiveness improvements
+
+### Low Priority (Nice-to-Have)
+7. Cloud sync: code, unit tests and SQL tests exist; still needs an end-to-end test against the live Supabase project
+8. Multiple currencies in one ledger
+9. Tax report generation
+10. Investment tracking (buy/sell/dividend)
+
+## Known Issues
+
+| Issue | Status | Workaround |
+|-------|--------|-----------|
+| Excel import incomplete (21 months) | ⏳ In progress | Only use September verified |
+| No recurring transactions | ⏳ TODO | Add each by hand |
+| "Delete transactions by date" uses the browser's `confirm()`, unlike the rest of the app's dialogs | Minor | - |
+| On Namecheap, `_headers`/`vercel.json` are ignored, so the workers get no CSP header | ⏳ TODO: add an `.htaccess` rule | Each worker's own fetch guard still applies |
+
+## Deployment
+
+- **Current:** `self.tergym.com` (Namecheap via FTP). Upload `index.html`, `js/`, `vendor/`, `supabase/`.
+- **Last Deploy:** the branding update (commit `aab1888`)
+- **Changed since then, upload next:** `js/app.js`, `js/money.js`, `js/schema.js`, `js/store.js`
+
+## Quick Commands
+
+```bash
+# Syntax-check (node -c checks only one file per call)
+for f in js/*.js; do node -c "$f" || echo "FAIL: $f"; done
+
+# Run all tests
+node --test tests/*.test.mjs
+
+# Run locally (ES modules don't load from file://)
+python3 -m http.server 8000   # then open http://localhost:8000
+```
+
+---
+**Context Window Saver:** This file is optimized for feeding to a fresh Claude session. It contains the complete system state in ~1,000 words, preserving critical decision points and file locations.

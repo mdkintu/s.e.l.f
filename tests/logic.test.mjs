@@ -79,9 +79,20 @@ test('parseAmount: rejects rubbish', () => {
   assert.equal(money.parseAmount('12a', 2).error, 'invalid');
   assert.equal(money.parseAmount('0', 2).error, 'zero');
   assert.equal(money.parseAmount('0.00', 2).error, 'zero');
-  assert.equal(money.parseAmount('-5', 2).error, 'invalid');
+  assert.equal(money.parseAmount('-0', 2).error, 'zero');
+  assert.equal(money.parseAmount('-', 2).error, 'invalid');
+  assert.equal(money.parseAmount('--5', 2).error, 'invalid');
+  assert.equal(money.parseAmount('5-', 2).error, 'invalid');
   assert.equal(money.parseAmount('1.2,3.4', 2).error, 'invalid');
   assert.equal(money.parseAmount('999999999999999999', 0).error, 'too-large');
+  assert.equal(money.parseAmount('-999999999999999999', 0).error, 'too-large');
+});
+
+test('parseAmount: a leading minus makes a negative amount (refunds, reversals)', () => {
+  assert.deepEqual(money.parseAmount('-5', 2), { minor: -500 });
+  assert.deepEqual(money.parseAmount('-1,250.50', 2), { minor: -125050 });
+  assert.deepEqual(money.parseAmount('-50,000', 0), { minor: -50000 });
+  assert.deepEqual(money.parseAmount(' -0.29 ', 2), { minor: -29 });
 });
 
 test('rescale keeps face value when decimals change', () => {
@@ -255,7 +266,8 @@ test('validation: no floats, no bad dates, note required for "Other (Specify)"',
   const food = mainOf('Food');
   const base = { type: 'expense', categoryId: food.id, date: '2026-09-15' };
   assert.throws(() => store.addTransaction({ ...base, amount: 12.5 }), /whole number/);
-  assert.throws(() => store.addTransaction({ ...base, amount: 0 }), /above zero/);
+  assert.throws(() => store.addTransaction({ ...base, amount: 0 }), /not zero/);
+  assert.equal(store.addTransaction({ ...base, amount: -500 }).amount, -500, 'negative amounts are allowed');
   assert.throws(() => store.addTransaction({ ...base, amount: 100, date: '2026-02-30' }), /bad date/);
   assert.throws(() => store.addTransaction({ ...base, amount: 100, categoryId: 'nope' }), /Choose a category/);
   assert.throws(() => store.addTransaction({ ...base, amount: 100, subCategoryId: subOf('Debt Payments', 'Student Loans').id }),
