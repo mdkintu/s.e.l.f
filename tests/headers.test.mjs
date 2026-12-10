@@ -1,10 +1,11 @@
 // The Workers' Content-Security-Policy headers are declared three times, once per kind of host:
 // .htaccess (Apache / LiteSpeed, e.g. Namecheap), _headers (Netlify) and vercel.json (Vercel).
-// These tests keep the three identical, so a host change can't quietly loosen a worker.
+// These tests keep the three identical, so a host change can't quietly loosen a worker. They also
+// check that .htaccess's cache rule covers every code file the app serves.
 // No dependencies: run with `node --test tests/*.test.mjs`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 
 const read = (name) => readFileSync(new URL(`../${name}`, import.meta.url), 'utf8');
 const WORKERS = ['/js/ai-worker.js', '/js/sync-worker.js'];
@@ -60,6 +61,27 @@ test('.htaccess sets the headers only where mod_headers exists, so a host withou
   for (const at of [...text.matchAll(/<Files\s/g)].map((m) => m.index)) {
     assert.ok(at > open && at < close, 'every <Files> block is inside it');
   }
+});
+
+test('.htaccess makes browsers check every page, script and WebAssembly file for a new version', () => {
+  const text = read('.htaccess');
+  const rule = text.match(/<FilesMatch\s+"([^"]+)">([\s\S]*?)<\/FilesMatch>/);
+  assert.ok(rule, 'a <FilesMatch> block');
+  assert.match(rule[2], /^\s*Header\s+set\s+Cache-Control\s+"no-cache"\s*$/m);
+  const at = rule.index;
+  assert.ok(at > text.indexOf('<IfModule mod_headers.c>') && at < text.indexOf('</IfModule>'), 'inside <IfModule mod_headers.c>');
+
+  // Every code file the app serves, so a new kind of file can't slip past the rule.
+  const served = ['index.html'];
+  for (const dir of ['js', 'vendor/supabase', 'vendor/transformers']) {
+    for (const name of readdirSync(new URL(`../${dir}/`, import.meta.url))) {
+      if (/\.(html|m?js|wasm)$/.test(name)) served.push(`${dir}/${name}`);
+    }
+  }
+  const pattern = new RegExp(rule[1]);
+  assert.ok(served.length > 15, 'found the served files');
+  for (const file of served) assert.match(file.split('/').pop(), pattern, `${file} is checked for a new version`);
+  for (const file of ['README.md', 'LICENSE', 'schema.sql']) assert.doesNotMatch(file, pattern);
 });
 
 test('each worker may reach only its own hosts, and runs nothing from elsewhere', () => {

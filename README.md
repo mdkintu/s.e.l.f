@@ -27,7 +27,8 @@ python3 -m http.server 8000     # or: npx serve
 
 Upload these to `public_html/` (or the folder your domain points at) via FTP or your host's file manager:
 - `index.html`
-- `.htaccess` — the workers' Content-Security-Policy headers. Names starting with a dot are often
+- `.htaccess` — the workers' Content-Security-Policy headers, and a rule that makes browsers check
+  for a new version of each file on every visit. Names starting with a dot are often
   hidden: turn on "show hidden files" in your FTP client or file manager to see that it went up.
 - `js/` folder
 - `vendor/` folder  
@@ -61,7 +62,7 @@ Push to GitHub and import your repo. Both platforms auto-deploy on every push.
 | `js/sync-config.js` | **Step 4.** Your project URL and anon key. Empty means sync is off |
 | `supabase/schema.sql` | **Step 4.** The table, its Row Level Security policies and indexes. Paste into the SQL editor |
 | `vendor/supabase/` | **Step 4.** The Supabase client, served from this app rather than a CDN |
-| `.htaccess`, `_headers`, `vercel.json` | A Content-Security-Policy header for each Worker (Apache/LiteSpeed e.g. Namecheap / Netlify / Vercel). `tests/headers.test.mjs` keeps the three identical |
+| `.htaccess`, `_headers`, `vercel.json` | A Content-Security-Policy header for each Worker (Apache/LiteSpeed e.g. Namecheap / Netlify / Vercel). `tests/headers.test.mjs` keeps the three identical. `.htaccess` also sets `Cache-Control: no-cache` on pages, scripts and WebAssembly, which Netlify and Vercel already do by default |
 | `js/backup.js` | CSV builder and file download helper |
 | `js/loans.js` | Loans taken: what is left, when it is due, what it cost, and each repayment's share of that cost. Pure |
 | `tests/logic.test.mjs` | Step 1 logic tests (money, categories, totals, storage, backups) |
@@ -433,7 +434,7 @@ Merge (by UUID, newer edit wins) or Replace.
 node --test tests/*.test.mjs
 ```
 
-195 tests, no dependencies. The Step 2 file checks the security properties themselves, not just
+196 tests, no dependencies. The Step 2 file checks the security properties themselves, not just
 that the code runs: that nothing readable reaches storage, that the key is non-extractable, that
 the parameters actually used are the advertised ones (it re-derives the key independently and
 opens the vault with it), and that no failure path can lose data.

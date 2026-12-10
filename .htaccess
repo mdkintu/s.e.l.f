@@ -25,4 +25,12 @@
   <Files "sync-worker.js">
     Header set Content-Security-Policy "default-src 'none'; script-src 'self'; connect-src 'self' https://*.supabase.co https://*.supabase.in; base-uri 'none'"
   </Files>
+
+  # Check for a new version on every visit. Without this the server says nothing about caching, so
+  # browsers guess, and can keep old files for days after a deploy. A mix of old and new modules
+  # stops the app from starting. "no-cache" still caches: the browser asks whether each file changed
+  # and gets a tiny "not modified" reply when it hasn't. Netlify and Vercel already do this by default.
+  <FilesMatch "\.(html|js|mjs|wasm)$">
+    Header set Cache-Control "no-cache"
+  </FilesMatch>
 </IfModule>

@@ -72,8 +72,8 @@ Design: `docs/superpowers/specs/2026-12-10-loan-tracking-design.md`
 | `js/sync.js`, `js/sync-worker.js`, `js/sync-config.js` | Supabase sync (config points at a real project) |
 | `js/ai-worker.js` | On-device AI model, with its own network guard |
 | `index.html` | Page structure, CSP meta tag, Tailwind styles (172 lines) |
-| `.htaccess`, `_headers`, `vercel.json` | Per-worker CSP headers (Namecheap/LiteSpeed, Netlify, Vercel); `tests/headers.test.mjs` keeps them identical |
-| `tests/*.test.mjs` | 195 Node tests, all passing: logic, crypto, insights, sync, SQL, loans, headers |
+| `.htaccess`, `_headers`, `vercel.json` | Per-worker CSP headers (Namecheap/LiteSpeed, Netlify, Vercel); `tests/headers.test.mjs` keeps them identical. `.htaccess` also sends `Cache-Control: no-cache` for html/js/mjs/wasm |
+| `tests/*.test.mjs` | 196 Node tests, all passing: logic, crypto, insights, sync, SQL, loans, headers |
 
 ## Recent Changes (2026-09-21 to 22)
 
@@ -125,11 +125,12 @@ Design: `docs/superpowers/specs/2026-12-10-loan-tracking-design.md`
 - **Current:** `self.tergym.com` (Namecheap via FTP, served by LiteSpeed). Upload `index.html`, `.htaccess` (hidden file: check it went up), `js/`, `vendor/`, `supabase/`.
 - **Check headers after upload:** `curl -sI https://self.tergym.com/js/sync-worker.js | grep -i content-security-policy` (on since 2026-12-11)
 - **Last Deploy:** 2026-12-11, commit `2818b57` (loan tracking, moved sub-category fix, delete-by-date dialog, `.htaccess`). Every live file checked against the repo; app loads with no console errors.
-- **Changed since then, upload next:** nothing
+- **Changed since then, upload next:** `.htaccess` (cache rule)
 - **Deploy tips:**
   - Upload a new module (e.g. `js/loans.js`) before the files that import it, and `js/app.js` last.
   - The FTP client can skip a file that already exists (`js/schema.js` was skipped once). Choose overwrite and compare sizes.
-  - The server sends no `Cache-Control`, so devices may keep old files for days. Hard-refresh (Ctrl+Shift+R); on phones clear cached files only, never site data.
+  - Until the cache rule in `.htaccess` is live, devices may keep old files for days: hard-refresh (Ctrl+Shift+R); on phones clear cached files only, never site data. Once it is live, a normal reload picks up a deploy.
+  - Check it: `curl -sI https://self.tergym.com/js/app.js | grep -i cache-control` should print `no-cache`.
 
 ## Quick Commands
 
