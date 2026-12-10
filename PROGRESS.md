@@ -1,6 +1,6 @@
 # S.E.L.F System State Summary
 
-**Last Updated:** 2026-12-10 (checked against the code at commit `2ee7812`)
+**Last Updated:** 2026-12-10 (loan tracking added; schema version 3)
 
 ## Tech Stack
 - **Language:** Vanilla JavaScript, ES modules, no build step
@@ -19,6 +19,15 @@
 ✅ Delete with soft-delete + Undo toast  
 ✅ Negative amounts (`-500` for refunds/reversals)  
 ✅ Amounts stored as whole numbers in minor units; any non-zero value, positive or negative
+
+### Loans (standard accounting treatment)
+✅ Log a loan under Income → Other Income → Loans with **amount payable** and **due date** (defaults to one month later)  
+✅ Repay it from Expense → Debt Payments ("Which loan?") or the **Record repayment** button  
+✅ Borrowed money is not income; repaying it is not spending; only the cost (payable − received) is spending, charge first  
+✅ Month screen: **Open loans** card (left, due/overdue, cost) and a Borrowed · Repaid row  
+✅ A loan with repayments can't be deleted; payable can't drop below what's paid; overpayment refused  
+✅ Old Loans/Debt entries (before this) still count as income/spending; edit one to make it a tracked loan  
+Design: `docs/superpowers/specs/2026-12-10-loan-tracking-design.md`
 
 ### Categories & Organization
 ✅ Hierarchical categories (main + subcategories with emoji, color)  
@@ -59,11 +68,12 @@
 | `js/charts.js` | SVG chart rendering (130 lines) |
 | `js/crypto.js` | Key derivation, sealing/unsealing the vault (270 lines) |
 | `js/backup.js` | CSV builder + file download helper (55 lines) |
+| `js/loans.js` | Loan maths: left, due/overdue, cost, charge-first cost shares (pure) |
 | `js/sync.js`, `js/sync-worker.js`, `js/sync-config.js` | Supabase sync (config points at a real project) |
 | `js/ai-worker.js` | On-device AI model, with its own network guard |
 | `index.html` | Page structure, CSP meta tag, Tailwind styles (172 lines) |
 | `_headers`, `vercel.json` | Per-worker CSP headers (Netlify/Vercel only) |
-| `tests/*.test.mjs` | 168 Node tests, all passing: logic, crypto, insights, sync, SQL |
+| `tests/*.test.mjs` | 188 Node tests, all passing: logic, crypto, insights, sync, SQL, loans |
 
 ## Recent Changes (2026-09-21 to 22)
 
@@ -109,12 +119,15 @@
 | No recurring transactions | ⏳ TODO | Add each by hand |
 | "Delete transactions by date" uses the browser's `confirm()`, unlike the rest of the app's dialogs | Minor | - |
 | On Namecheap, `_headers`/`vercel.json` are ignored, so the workers get no CSP header | ⏳ TODO: add an `.htaccess` rule | Each worker's own fetch guard still applies |
+| Moving a sub-category to another parent doesn't update the transactions already in it: they lose their sub-category label and can't be edited | ⏳ TODO (existed before loans) | Don't move a sub-category that has transactions |
+| A device still running the old app drops loan details if it edits a loan entry | After deploy | Reload the app on every device |
+| `sync.test.mjs` "the server only ever receives ciphertext" timed out once under full-suite load | Flaky (timing) | Rerun |
 
 ## Deployment
 
 - **Current:** `self.tergym.com` (Namecheap via FTP). Upload `index.html`, `js/`, `vendor/`, `supabase/`.
 - **Last Deploy:** the branding update (commit `aab1888`)
-- **Changed since then, upload next:** `js/app.js`, `js/money.js`, `js/schema.js`, `js/store.js`
+- **Changed since then, upload next:** `js/app.js`, `js/money.js`, `js/schema.js`, `js/store.js`, `js/insights.js`, `js/loans.js` (new)
 
 ## Quick Commands
 

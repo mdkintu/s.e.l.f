@@ -18,6 +18,7 @@ const money = await import('../js/money.js');
 const schema = await import('../js/schema.js');
 const store = await import('../js/store.js');
 const { buildCsv } = await import('../js/backup.js');
+const loans = await import('../js/loans.js');
 
 const fresh = () => { localStorage.clear(); store.init(); };
 const catOf = (name) => store.getCategories().flatMap((m) => [m, ...m.subs]).find((c) => c.name === name);
@@ -135,6 +136,9 @@ test('default tree matches the spec exactly', () => {
   assert.deepEqual(cats.filter((m) => m.isSavings).map((m) => m.name), ['Savings & Investments']);
   const needNote = cats.flatMap((m) => m.subs.filter((s) => s.requiresNote).map((s) => `${m.name}/${s.name}`));
   assert.deepEqual(needNote, ['Other Income/Other (Specify)', 'Other Expenses/Other (Specify)']);
+  const loanSubs = cats.flatMap((m) => m.subs.filter((s) => s.isLoan).map((s) => `${m.name}/${s.name}`));
+  assert.deepEqual(loanSubs, ['Other Income/Loans'], 'the one place a loan taken is logged');
+  assert.deepEqual(cats.filter((m) => m.repaysLoans).map((m) => m.name), ['Debt Payments']);
   assert.deepEqual(schema.sanitizeCategories(cats), cats, 'the defaults are valid under their own validator');
 });
 
@@ -222,23 +226,23 @@ test('totals are correct after adding, editing and deleting (savings shown apart
     const month = store.getTransactions().filter((t) => !t.deleted && t.date.startsWith('2026-09'));
     return schema.summarize(month, store.getCategories());
   };
-  assert.deepEqual(summary(), { income: 0, spending: 0, savings: 0, net: 0, count: 0 });
+  assert.deepEqual(summary(), { income: 0, spending: 0, savings: 0, borrowed: 0, repaid: 0, net: 0, count: 0 });
 
   const salary = add('Employment Income', 'Salary / Wages', 2_000_000);
   const food = add('Food', 'Groceries', 150_000);
   const rent = add('Housing & Technology', 'Data', 50_000);
   const saved = add('Savings & Investments', 'Savings Accounts', 300_000);
-  assert.deepEqual(summary(), { income: 2_000_000, spending: 200_000, savings: 300_000, net: 1_500_000, count: 4 });
+  assert.deepEqual(summary(), { income: 2_000_000, spending: 200_000, savings: 300_000, borrowed: 0, repaid: 0, net: 1_500_000, count: 4 });
 
   store.updateTransaction(food.id, { amount: 175_000 });
-  assert.deepEqual(summary(), { income: 2_000_000, spending: 225_000, savings: 300_000, net: 1_475_000, count: 4 });
+  assert.deepEqual(summary(), { income: 2_000_000, spending: 225_000, savings: 300_000, borrowed: 0, repaid: 0, net: 1_475_000, count: 4 });
 
   store.updateTransaction(saved.id, { categoryId: mainOf('Food').id, subCategoryId: subOf('Food', 'Dining Out').id });
-  assert.deepEqual(summary(), { income: 2_000_000, spending: 525_000, savings: 0, net: 1_475_000, count: 4 },
+  assert.deepEqual(summary(), { income: 2_000_000, spending: 525_000, savings: 0, borrowed: 0, repaid: 0, net: 1_475_000, count: 4 },
     're-categorising moves the amount between spending and savings');
 
   store.deleteTransaction(rent.id);
-  assert.deepEqual(summary(), { income: 2_000_000, spending: 475_000, savings: 0, net: 1_525_000, count: 3 });
+  assert.deepEqual(summary(), { income: 2_000_000, spending: 475_000, savings: 0, borrowed: 0, repaid: 0, net: 1_525_000, count: 3 });
   store.restoreTransaction(rent.id);
   assert.equal(summary().spending, 525_000);
 
@@ -357,6 +361,118 @@ test('soft-deleted transactions are relabelled too, so a restore never mixes cur
   store.changeCurrency('USD');
   store.restoreTransaction(tx.id);
   assert.deepEqual(store.getTransactions().map((t) => [t.currency, t.amount]), [['USD', 100000]]);
+});
+
+/* ---------------------------------------------------------------- loans */
+
+const takeLoan = (received, payable, extra = {}) =>
+  add('Other Income', 'Loans', received, { loan: { payable, dueDate: '2026-10-15' }, ...extra });
+const repayLoan = (loanTx, amount, extra = {}) =>
+  add('Debt Payments', 'Personal Loans', amount, { loanId: loanTx.id, ...extra });
+const totalsFor = (month) => {
+  const all = store.getTransactions();
+  const live = all.filter((t) => !t.deleted && t.date.startsWith(month));
+  return schema.summarize(live, store.getCategories(), loans.buildLoans(all));
+};
+
+test('loans: borrowed money is not income; only the charge is spending, paid first; net still equals cash', () => {
+  fresh();
+  add('Employment Income', 'Salary / Wages', 1_000_000);
+  const loan = takeLoan(500_000, 550_000);
+  assert.deepEqual(loan.loan, { payable: 550_000, dueDate: '2026-10-15' });
+  repayLoan(loan, 275_000, { date: '2026-09-25' });
+  repayLoan(loan, 275_000, { date: '2026-10-08' });
+
+  assert.deepEqual(totalsFor('2026-09'),
+    { income: 1_000_000, spending: 50_000, savings: 0, borrowed: 500_000, repaid: 225_000, net: 1_225_000, count: 3 });
+  assert.deepEqual(totalsFor('2026-10'),
+    { income: 0, spending: 0, savings: 0, borrowed: 0, repaid: 275_000, net: -275_000, count: 1 });
+});
+
+test('loans: old entries without loan details count as before (income, and spending)', () => {
+  fresh();
+  const old = add('Other Income', 'Loans', 300_000);
+  const paid = add('Debt Payments', 'Personal Loans', 320_000);
+  assert.equal('loan' in old, false, 'no loan field unless one was given');
+  assert.equal('loanId' in paid, false);
+  assert.deepEqual(totalsFor('2026-09'),
+    { income: 300_000, spending: 320_000, savings: 0, borrowed: 0, repaid: 0, net: -20_000, count: 2 });
+  const upgraded = store.updateTransaction(old.id, { loan: { payable: 320_000, dueDate: '2026-10-15' } });
+  assert.deepEqual(upgraded.loan, { payable: 320_000, dueDate: '2026-10-15' }, 'editing an old entry can make it a tracked loan');
+  assert.equal(totalsFor('2026-09').borrowed, 300_000);
+});
+
+test('loans: validation of the loan, the link, and the amounts', () => {
+  fresh();
+  const due = '2026-10-15';
+  assert.throws(() => add('Employment Income', 'Salary / Wages', 500_000, { loan: { payable: 550_000, dueDate: due } }), /Loans/);
+  assert.throws(() => takeLoan(500_000, 450_000), /can't be less than the amount received/);
+  assert.throws(() => takeLoan(500_000, 550_000.5), /payable/);
+  assert.throws(() => takeLoan(-500_000, 550_000), /above zero/);
+  assert.throws(() => add('Other Income', 'Loans', 500_000, { loan: { payable: 550_000, dueDate: '2026-09-01' } }), /due date/);
+  assert.throws(() => add('Other Income', 'Loans', 500_000, { loan: { payable: 550_000, dueDate: '2026-02-30' } }), /due date/);
+
+  const loan = takeLoan(500_000, 550_000);
+  assert.throws(() => add('Food', 'Groceries', 10_000, { loanId: loan.id }), /Debt Payments/);
+  assert.throws(() => repayLoan({ id: 'aaaaaaaa-0000-4000-8000-000000000000' }, 10_000), /no longer exists/);
+  assert.throws(() => repayLoan(loan, -10_000), /above zero/);
+  assert.throws(() => repayLoan(loan, 550_001), /more than the .*550,000 left/);
+
+  const first = repayLoan(loan, 500_000);
+  assert.throws(() => repayLoan(loan, 50_001), /more than the .*50,000 left/);
+  assert.equal(store.updateTransaction(first.id, { amount: 550_000 }).amount, 550_000, 'an edit does not count itself against what is left');
+  assert.throws(() => store.updateTransaction(first.id, { amount: 550_001 }), /more than/);
+});
+
+test("loans: a loan with repayments can't be deleted or emptied, and payable can't drop below what is paid", () => {
+  fresh();
+  const loan = takeLoan(500_000, 550_000);
+  const r = repayLoan(loan, 520_000);
+  assert.throws(() => store.deleteTransaction(loan.id), /Delete its 1 repayment first/);
+  assert.throws(() => store.updateTransaction(loan.id, { loan: null }), /1 repayment/);
+  assert.throws(() => store.updateTransaction(loan.id, { loan: { payable: 510_000, dueDate: '2026-10-15' } }), /already been repaid/);
+
+  // Settled early for less: payable comes down to what was paid, and the loan is done.
+  store.updateTransaction(loan.id, { loan: { payable: 520_000, dueDate: '2026-10-15' } });
+  const book = loans.buildLoans(store.getTransactions());
+  assert.equal(book.byId.get(loan.id).status, 'paid');
+  assert.equal(book.costShareOf(r.id), 20_000, 'the cost is what was actually paid over the amount received');
+
+  store.deleteTransaction(r.id);
+  store.deleteTransaction(loan.id);
+  assert.equal(loans.buildLoans(store.getTransactions()).byId.size, 0);
+});
+
+test('loans: changing currency rescales the amount payable too', () => {
+  fresh();
+  const loan = takeLoan(500_000, 550_000);
+  store.changeCurrency('USD');
+  const now = store.getTransactions().find((t) => t.id === loan.id);
+  assert.deepEqual([now.amount, now.loan.payable], [50_000_000, 55_000_000]);
+});
+
+test('loans: version 2 data gets the loan flags on the built-in categories', () => {
+  const v2Tree = schema.defaultCategories().map((m) => ({
+    ...m, repaysLoans: undefined, subs: m.subs.map((s) => ({ ...s, isLoan: undefined })),
+  }));
+  const migrated = store.migrate({ schemaVersion: 2, categories: v2Tree, transactions: [] });
+  const cats = schema.sanitizeCategories(migrated.categories);
+  assert.equal(schema.findSub(cats, 'inc.other', 'inc.other.loans').isLoan, true);
+  assert.equal(schema.findMain(cats, 'exp.debt').repaysLoans, true);
+  assert.equal(cats.flatMap((m) => m.subs).filter((s) => s.isLoan).length, 1);
+  assert.deepEqual(store.migrate({ schemaVersion: 2, transactions: [] }).categories, undefined, 'no tree, nothing to flag');
+});
+
+test('loans: a backup round trip keeps the loan and its repayments', () => {
+  fresh();
+  const loan = takeLoan(500_000, 550_000, { note: 'MoKash' });
+  repayLoan(loan, 100_000);
+  const before = store.getState().transactions;
+  const file = JSON.stringify(store.exportBackup());
+  localStorage.clear();
+  store.init();
+  store.applyImport(store.parseBackup(file), 'replace');
+  assert.deepEqual(store.getState().transactions, before);
 });
 
 /* --------------------------------------------------------------- backup */

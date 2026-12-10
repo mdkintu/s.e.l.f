@@ -9,20 +9,27 @@
 // Saved document (inside the ciphertext once encrypted):
 //   { schemaVersion, settings, categories, transactions }
 // Transaction:
-//   { id, type, amount, currency, categoryId, subCategoryId, date, note, createdAt, updatedAt, deleted }
+//   { id, type, amount, currency, categoryId, subCategoryId, date, note, createdAt, updatedAt, deleted,
+//     loan?, loanId? }
 //   amount is an integer in the currency's smallest unit. date is a local 'YYYY-MM-DD'.
 //   Deleting only sets `deleted: true` (soft delete), which Step 4 sync needs.
+//   loan   — only on income in a Loans category: { payable, dueDate }. `amount` is what was
+//            received; `payable` (same units) is what must be paid back. See loans.js.
+//   loanId — only on spending in Debt Payments: the id of the loan this repays.
+//   Both are left out entirely when not used, so ordinary transactions keep their old shape.
 //
 // While the ledger is locked there is no state and no key in memory: reads return empty
 // values and every write throws. The key is only ever a non-extractable CryptoKey.
 
 import {
   defaultCategories, sanitizeCategories, mergeCategories, newId, noteRequired, findMain, findSub, SchemaError,
+  isLoanCategory, repaysLoans,
 } from './schema.js';
-import { DEFAULT_CURRENCY, isCurrencyCode, currencyInfo, rescale } from './money.js';
+import { DEFAULT_CURRENCY, isCurrencyCode, currencyInfo, rescale, formatMoney } from './money.js';
+import { isLoanEntry, isRepayment } from './loans.js';
 import * as vault from './crypto.js';
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 export class StoreError extends Error {}
 
 const KEY = 'self.data';
@@ -86,6 +93,19 @@ const MIGRATIONS = {
     const stamp = nowIso();
     return { ...d, schemaUpdatedAt: d.schemaUpdatedAt ?? stamp, settingsUpdatedAt: d.settingsUpdatedAt ?? stamp };
   },
+  // 2 → 3: loan tracking. The built-in "Other Income › Loans" can now record a loan taken, and
+  // "Debt Payments" can pay one back. Flag them wherever they are (a sub may have been moved).
+  2: (d) => {
+    if (!Array.isArray(d.categories)) return d;
+    return {
+      ...d,
+      categories: d.categories.map((m) => ({
+        ...m,
+        ...(m?.id === 'exp.debt' ? { repaysLoans: true } : {}),
+        subs: Array.isArray(m?.subs) ? m.subs.map((s) => (s?.id === 'inc.other.loans' ? { ...s, isLoan: true } : s)) : m?.subs,
+      })),
+    };
+  },
 };
 
 /** Bring a parsed document up to SCHEMA_VERSION. Refuses documents from a newer app. */
@@ -117,6 +137,8 @@ function isRealDate(s) {
   return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d;
 }
 
+const ID_PATTERN = /^[A-Za-z0-9-]{8,64}$/;
+
 const asIso = (v, fallback) => {
   const t = typeof v === 'string' ? new Date(v) : null;
   return t && !Number.isNaN(t.getTime()) ? t.toISOString() : fallback;
@@ -125,7 +147,7 @@ const asIso = (v, fallback) => {
 /** → { tx } with every field checked and normalised, or { reason }. */
 function cleanTransaction(raw) {
   if (!raw || typeof raw !== 'object') return { reason: 'not an object' };
-  if (typeof raw.id !== 'string' || !/^[A-Za-z0-9-]{8,64}$/.test(raw.id)) return { reason: 'bad id' };
+  if (typeof raw.id !== 'string' || !ID_PATTERN.test(raw.id)) return { reason: 'bad id' };
   if (raw.type !== 'income' && raw.type !== 'expense') return { reason: 'bad type' };
   if (!Number.isSafeInteger(raw.amount) || raw.amount === 0) return { reason: 'amount must be a whole number, not zero' };
   if (!isCurrencyCode(raw.currency)) return { reason: 'bad currency' };
@@ -134,6 +156,26 @@ function cleanTransaction(raw) {
   if (!isRealDate(raw.date)) return { reason: 'bad date' };
   const note = raw.note == null ? '' : raw.note;
   if (typeof note !== 'string' || note.length > NOTE_MAX) return { reason: 'bad note' };
+  // Loan details are checked against this record only: the loan a repayment points to may
+  // arrive later in a sync or an import. The cross-record rules are in checkLoan().
+  let loan = null;
+  if (raw.loan != null) {
+    if (raw.type !== 'income') return { reason: 'only income can record a loan taken' };
+    const { payable, dueDate } = typeof raw.loan === 'object' ? raw.loan : {};
+    if (!Number.isSafeInteger(payable) || payable <= 0) return { reason: 'the amount payable must be a whole number above zero' };
+    if (raw.amount <= 0) return { reason: 'the amount received must be above zero' };
+    if (payable < raw.amount) return { reason: "the amount payable can't be less than the amount received" };
+    if (!isRealDate(dueDate)) return { reason: 'bad due date' };
+    if (dueDate < raw.date) return { reason: "the due date can't be before the day the loan was taken" };
+    loan = { payable, dueDate };
+  }
+  let loanId = null;
+  if (raw.loanId != null) {
+    if (raw.type !== 'expense') return { reason: 'only an expense can repay a loan' };
+    if (typeof raw.loanId !== 'string' || !ID_PATTERN.test(raw.loanId)) return { reason: 'bad loan link' };
+    if (raw.amount <= 0) return { reason: 'a repayment must be above zero' };
+    loanId = raw.loanId;
+  }
   const created = asIso(raw.createdAt, nowIso());
   return {
     tx: {
@@ -148,6 +190,8 @@ function cleanTransaction(raw) {
       createdAt: created,
       updatedAt: asIso(raw.updatedAt, created),
       deleted: raw.deleted === true,
+      ...(loan ? { loan } : {}),
+      ...(loanId ? { loanId } : {}),
     },
   };
 }
@@ -627,11 +671,18 @@ export function changeCurrency(code) {
   const from = currencyInfo(state.settings.currency).decimals;
   const to = currencyInfo(code).decimals;
   const stamp = nowIso();
-  const transactions = state.transactions.map((t) => {
-    const { minor } = rescale(t.amount, from, to);
+  const relabel = (amount) => {
+    const { minor } = rescale(amount, from, to);
     if (!Number.isSafeInteger(minor)) throw new StoreError('An amount is too large to relabel in that currency.');
-    return { ...t, amount: minor, currency: code, updatedAt: stamp };
-  });
+    return minor;
+  };
+  const transactions = state.transactions.map((t) => ({
+    ...t,
+    amount: relabel(t.amount),
+    ...(t.loan ? { loan: { ...t.loan, payable: relabel(t.loan.payable) } } : {}),
+    currency: code,
+    updatedAt: stamp,
+  }));
   // Every amount was rewritten, so every transaction has to go up again, and so do the settings.
   commit(touch({
     ...state,
@@ -666,7 +717,40 @@ function checkCategory({ categoryId, subCategoryId, note }) {
   }
 }
 
-const FIELDS = ['type', 'amount', 'categoryId', 'subCategoryId', 'date', 'note'];
+const money = (minor) => formatMoney(minor, state.settings.currency);
+
+/** The live repayments of a loan, leaving out `exceptId` (the transaction being edited). */
+const repaymentsOf = (loanId, exceptId = null) =>
+  state.transactions.filter((t) => !t.deleted && t.id !== exceptId && isRepayment(t) && t.loanId === loanId);
+const sumOf = (list) => list.reduce((n, t) => n + t.amount, 0);
+const repaymentWord = (n) => `${n} repayment${n === 1 ? '' : 's'}`;
+
+/** Rules that span records: the loan category, the link, what is left, and a loan's repayments. */
+function checkLoan(tx, before = null) {
+  if (tx.loan && !isLoanCategory(state.categories, tx.categoryId, tx.subCategoryId)) {
+    throw new StoreError('Only income under Loans can have an amount payable and a due date.');
+  }
+  if (tx.loanId) {
+    if (!repaysLoans(state.categories, tx.categoryId)) throw new StoreError('Only a Debt Payments expense can repay a loan.');
+    const loanTx = state.transactions.find((t) => t.id === tx.loanId && !t.deleted && isLoanEntry(t));
+    if (!loanTx) throw new StoreError('That loan no longer exists.');
+    const left = loanTx.loan.payable - sumOf(repaymentsOf(loanTx.id, tx.id));
+    if (tx.amount > left) throw new StoreError(`That's more than the ${money(Math.max(0, left))} left on this loan.`);
+  }
+  if (before && isLoanEntry(before)) {
+    const repayments = repaymentsOf(before.id);
+    if (repayments.length && !tx.loan) {
+      const n = repayments.length;
+      throw new StoreError(`This loan has ${repaymentWord(n)}, so it has to stay a loan. Delete ${n === 1 ? 'it' : 'them'} first.`);
+    }
+    const paid = sumOf(repayments);
+    if (tx.loan && tx.loan.payable < paid) {
+      throw new StoreError(`${money(paid)} has already been repaid, so the amount payable can't be less than that.`);
+    }
+  }
+}
+
+const FIELDS = ['type', 'amount', 'categoryId', 'subCategoryId', 'date', 'note', 'loan', 'loanId'];
 const pick = (obj) => Object.fromEntries(FIELDS.filter((k) => k in obj).map((k) => [k, obj[k]]));
 
 export function addTransaction(input) {
@@ -680,6 +764,7 @@ export function addTransaction(input) {
   const { tx, reason } = cleanTransaction(candidate);
   if (!tx) throw new StoreError(`Could not save: ${reason}.`);
   checkCategory(tx);
+  checkLoan(tx);
   commit(touch({ ...state, transactions: [...state.transactions, tx] }, [tx.id]));
   return tx;
 }
@@ -692,13 +777,19 @@ export function updateTransaction(id, patch) {
   if (!tx) throw new StoreError(`Could not save: ${reason}.`);
   tx.note = tx.note.trim();
   checkCategory(tx);
+  checkLoan(tx, current);
   commit(touch({ ...state, transactions: state.transactions.map((t) => (t.id === id ? tx : t)) }, [tx.id]));
   return tx;
 }
 
 function setDeleted(id, deleted) {
   requireOpen();
-  if (!state.transactions.some((t) => t.id === id)) throw new StoreError('That transaction no longer exists.');
+  const target = state.transactions.find((t) => t.id === id);
+  if (!target) throw new StoreError('That transaction no longer exists.');
+  if (deleted && isLoanEntry(target)) {
+    const n = repaymentsOf(id).length;
+    if (n) throw new StoreError(`Delete its ${repaymentWord(n)} first.`);
+  }
   const stamp = nowIso();
   commit(touch({
     ...state,

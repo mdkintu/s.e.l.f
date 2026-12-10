@@ -120,6 +120,33 @@ test('unusual: the transaction is left out of its own baseline', () => {
   assert.equal(facts.unusual[0].average, 12_000);
 });
 
+test('loans: borrowed money is not income, only the charge is spending, and repayments are never unusual', () => {
+  const taken = tx('income', 500_000, 'Other Income', 'Loans', '2026-09-05', { loan: { payable: 550_000, dueDate: '2026-10-05' } });
+  const loanData = [
+    taken,
+    tx('expense', 275_000, 'Debt Payments', 'Personal Loans', '2026-09-20', { loanId: taken.id }),
+    tx('expense', 275_000, 'Debt Payments', 'Personal Loans', '2026-10-02', { loanId: taken.id }),
+    // Small unlinked payments in the same sub-category: a baseline that would make 275,000 look "unusual".
+    tx('expense', 10_000, 'Debt Payments', 'Personal Loans', '2026-08-03'),
+    tx('expense', 10_000, 'Debt Payments', 'Personal Loans', '2026-08-13'),
+    tx('expense', 10_000, 'Debt Payments', 'Personal Loans', '2026-08-23'),
+  ];
+  const withLoans = computeFor(SEP, [...data, ...loanData]);
+  assert.equal(withLoans.totals.income, facts.totals.income, 'the loan is not income');
+  assert.equal(withLoans.totals.borrowed, 500_000);
+  assert.equal(withLoans.totals.spending, facts.totals.spending + 50_000, 'the first repayment covers the whole charge');
+  assert.equal(withLoans.totals.repaid, 225_000);
+  const debt = withLoans.byMain.find((c) => c.name === 'Debt Payments');
+  assert.equal(debt.amount, 50_000, 'only the cost shows as Debt Payments spending');
+  assert.equal(withLoans.byMain.reduce((n, c) => n + c.amount, 0), withLoans.totals.spending, 'the breakdown still adds up');
+  assert.equal(withLoans.unusual.some((u) => u.name === 'Personal Loans'), false);
+  assert.equal(computeFor('2026-10', [...data, ...loanData]).totals.spending, 0, 'the second repayment only pays back the loan');
+
+  const loanLines = ins.factLines(withLoans, real);
+  assert.match(loanLines.find((l) => l.id === 'net').text, /money borrowed/, 'the net balance says what it includes');
+  assert.doesNotMatch(textOf('net'), /borrowed/, 'and months without loans read as before');
+});
+
 test('Forex spending vs Trading Income', () => {
   assert.deepEqual(facts.forexTrading, { forex: 20_000, trading: 35_000, diff: 15_000 });
   assert.equal(computeFor(AUG).forexTrading, null, 'neither present: nothing to say');

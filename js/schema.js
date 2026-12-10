@@ -4,11 +4,15 @@
 // SchemaError. store.js persists the result. Nothing in the UI hardcodes a category.
 //
 // Shape of the tree (a flat list of main categories, each with its sub-categories):
-//   main: { id, type: 'income'|'expense', name, emoji, color, enabled, custom, isSavings, subs: [] }
-//   sub : { id, name, emoji, color, enabled, custom, requiresNote }
-// Two flags carry rules that would otherwise be hardcoded by name:
+//   main: { id, type: 'income'|'expense', name, emoji, color, enabled, custom, isSavings, repaysLoans, subs: [] }
+//   sub : { id, name, emoji, color, enabled, custom, requiresNote, isLoan }
+// Flags carry rules that would otherwise be hardcoded by name:
 //   requiresNote — choosing this sub-category makes the note mandatory ("Other (Specify)")
 //   isSavings    — reported separately from spending in the totals ("Savings & Investments")
+//   isLoan       — income here can record a loan taken: amount payable and due date ("Loans")
+//   repaysLoans  — spending here can pay back a tracked loan ("Debt Payments")
+
+import { isLoanEntry, isRepayment } from './loans.js';
 
 export class SchemaError extends Error {}
 
@@ -26,8 +30,9 @@ export function newId() {
 /* The default tree                                                    */
 /* ------------------------------------------------------------------ */
 
-// A sub-category is a plain string, or { name, requiresNote } when it needs a flag.
+// A sub-category is a plain string, or { name, requiresNote | isLoan } when it needs a flag.
 const OTHER = { name: 'Other (Specify)', requiresNote: true };
+const LOANS = { name: 'Loans', isLoan: true };
 
 const DEFAULT_TREE = [
   // INCOME
@@ -36,7 +41,7 @@ const DEFAULT_TREE = [
   { key: 'investment', type: 'income', name: 'Investment Income', emoji: '📈', color: '#3b82f6',
     subs: ['Dividends', 'Interest', 'Capital Gains', 'Trading Income'] },
   { key: 'other', type: 'income', name: 'Other Income', emoji: '🪙', color: '#84cc16',
-    subs: ['From Previous Month', 'Rental Income', 'Loans', OTHER] },
+    subs: ['From Previous Month', 'Rental Income', LOANS, OTHER] },
   // EXPENSES
   { key: 'housing-tech', type: 'expense', name: 'Housing & Technology', emoji: '🏠', color: '#6366f1',
     subs: ['Data', 'IT Stuff', 'Forex', 'Education'] },
@@ -50,7 +55,7 @@ const DEFAULT_TREE = [
     subs: ['Entertainment', 'Gifts', 'Clothing', 'Hobbies'] },
   { key: 'savings', type: 'expense', name: 'Savings & Investments', emoji: '🏦', color: '#10b981', isSavings: true,
     subs: ['Investment Accounts', 'Savings Accounts', 'Retirement Contributions'] },
-  { key: 'debt', type: 'expense', name: 'Debt Payments', emoji: '💳', color: '#64748b',
+  { key: 'debt', type: 'expense', name: 'Debt Payments', emoji: '💳', color: '#64748b', repaysLoans: true,
     subs: ['Credit Card Payments', 'Personal Loans', 'Student Loans'] },
   { key: 'other', type: 'expense', name: 'Other Expenses', emoji: '🧾', color: '#78716c',
     subs: [OTHER, 'Taxes', 'Church', 'Fees'] },
@@ -71,10 +76,11 @@ export function defaultCategories() {
       enabled: true,
       custom: false,
       isSavings: m.isSavings === true,
+      repaysLoans: m.repaysLoans === true,
       subs: m.subs.map((s) => {
         const sub = typeof s === 'string' ? { name: s } : s;
         return { id: `${id}.${slug(sub.name)}`, name: sub.name, emoji: '', color: '', enabled: true,
-          custom: false, requiresNote: sub.requiresNote === true };
+          custom: false, requiresNote: sub.requiresNote === true, isLoan: sub.isLoan === true };
       }),
     };
   });
@@ -137,6 +143,7 @@ export function sanitizeCategories(raw) {
       enabled: m.enabled !== false,
       custom: m.custom === true,
       isSavings: m.type === 'expense' && m.isSavings === true,
+      repaysLoans: m.type === 'expense' && m.repaysLoans === true,
       subs: (Array.isArray(m.subs) ? m.subs : []).map((s) => {
         if (!s || typeof s !== 'object') throw new SchemaError(`A sub-category of "${m.name}" is malformed.`);
         return {
@@ -147,6 +154,7 @@ export function sanitizeCategories(raw) {
           enabled: s.enabled !== false,
           custom: s.custom === true,
           requiresNote: s.requiresNote === true,
+          isLoan: m.type === 'income' && s.isLoan === true,
         };
       }),
     };
@@ -205,6 +213,12 @@ export function labelFor(cats, mainId, subId) {
 /** True when the chosen sub-category demands a note ("Other (Specify)"). */
 export const noteRequired = (cats, mainId, subId) => findSub(cats, mainId, subId)?.requiresNote === true;
 
+/** True when income in this sub-category can record a loan taken ("Other Income › Loans"). */
+export const isLoanCategory = (cats, mainId, subId) => findSub(cats, mainId, subId)?.isLoan === true;
+
+/** True when spending in this main category can pay back a tracked loan ("Debt Payments"). */
+export const repaysLoans = (cats, mainId) => findMain(cats, mainId)?.repaysLoans === true;
+
 /** Every category id (main and sub) referenced by any transaction, deleted ones included. */
 export function usedCategoryIds(transactions) {
   const used = new Set();
@@ -219,23 +233,36 @@ export function usedCategoryIds(transactions) {
 /* Totals                                                              */
 /* ------------------------------------------------------------------ */
 
-/** 'income' | 'savings' | 'spending' — savings is reported apart from spending. */
+/**
+ * 'income' | 'savings' | 'spending' | 'borrowed' | 'repaid'. Savings is reported apart from
+ * spending; a loan taken is 'borrowed' (not income) and a repayment of one is 'repaid'.
+ */
 export function bucketOf(cats, tx) {
-  if (tx.type === 'income') return 'income';
+  if (tx.type === 'income') return isLoanEntry(tx) ? 'borrowed' : 'income';
+  if (isRepayment(tx)) return 'repaid';
   return findMain(cats, tx.categoryId)?.isSavings ? 'savings' : 'spending';
 }
 
 /**
  * Month totals over the (already filtered, non-deleted) transactions given.
- *   net = income − spending − savings   (cash left after everything that went out)
+ * `loans` is buildLoans() over ALL transactions: a repayment's share of its loan's cost is
+ * spending, the rest only pays back what was borrowed (see loans.js).
+ *   net = income + borrowed − spending − savings − repaid   (cash left after everything)
  */
-export function summarize(transactions, cats) {
-  const totals = { income: 0, spending: 0, savings: 0, net: 0, count: 0 };
+export function summarize(transactions, cats, loans = null) {
+  const totals = { income: 0, spending: 0, savings: 0, borrowed: 0, repaid: 0, net: 0, count: 0 };
   for (const t of transactions) {
-    totals[bucketOf(cats, t)] += t.amount;
+    const bucket = bucketOf(cats, t);
+    if (bucket === 'repaid') {
+      const cost = loans?.costShareOf(t.id) ?? 0;
+      totals.spending += cost;
+      totals.repaid += t.amount - cost;
+    } else {
+      totals[bucket] += t.amount;
+    }
     totals.count += 1;
   }
-  totals.net = totals.income - totals.spending - totals.savings;
+  totals.net = totals.income + totals.borrowed - totals.spending - totals.savings - totals.repaid;
   return totals;
 }
 
@@ -259,7 +286,7 @@ export function addMain(cats, { type, name, emoji, color }) {
   const next = clone(cats);
   const main = {
     id: `c.${newId()}`, type, name: clean, emoji: cleanEmoji(emoji) || '🏷️', color: cleanColor(color) || FALLBACK_COLOR,
-    enabled: true, custom: true, isSavings: false, subs: [],
+    enabled: true, custom: true, isSavings: false, repaysLoans: false, subs: [],
   };
   let at = next.length;
   for (let i = next.length - 1; i >= 0; i--) if (next[i].type === type) { at = i + 1; break; }
@@ -276,7 +303,7 @@ export function addSub(cats, mainId, { name, emoji, color }) {
   const next = clone(cats);
   findMain(next, mainId).subs.push({
     id: `c.${newId()}`, name: clean, emoji: cleanEmoji(emoji), color: cleanColor(color),
-    enabled: true, custom: true, requiresNote: false,
+    enabled: true, custom: true, requiresNote: false, isLoan: false,
   });
   return next;
 }

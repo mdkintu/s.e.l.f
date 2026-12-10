@@ -7,6 +7,7 @@ import * as schema from './schema.js';
 import * as money from './money.js';
 import { passphraseStrength, MIN_PASSPHRASE } from './crypto.js';
 import * as insights from './insights.js';
+import * as loans from './loans.js';
 import { donutChart, barChart, niceScale } from './charts.js';
 import { buildCsv, download, stamp } from './backup.js';
 import { createSync } from './sync.js';
@@ -64,6 +65,8 @@ const fmtDay = new Intl.DateTimeFormat(locale, { weekday: 'short', day: 'numeric
 const fmtFull = new Intl.DateTimeFormat(locale, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
 const fmtMonth = new Intl.DateTimeFormat(locale, { month: 'long', year: 'numeric' });
 const fmtStamp = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' });
+const fmtShortDate = new Intl.DateTimeFormat(locale, { day: 'numeric', month: 'short' });
+const fmtPct = new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 1 });
 
 function relativeDay(dateStr) {
   const today = new Date();
@@ -217,21 +220,32 @@ function amountMessage(error, code, decimals) {
     case 'invalid': return decimals ? 'Use digits only, for example 1250.50.' : 'Use digits only, for example 50000.';
     case 'no-decimals': return `${code} has no decimal places. Enter a whole number.`;
     case 'too-many-decimals': return `${code} allows at most ${decimals} decimal places.`;
-    case 'zero': return 'The amount must be more than zero.';
+    case 'zero': return "The amount can't be zero.";
     default: return 'That amount is too large.';
   }
 }
 
-function createTxForm(root, { prefix, mode, tx = null, onSubmit, onCancel = null }) {
+/**
+ * mode: 'add' (the Add tab: resets after saving), 'edit' (a dialog for `tx`), or 'dialog' (a
+ * dialog for a new transaction pre-filled from `preset`, such as a loan repayment).
+ */
+function createTxForm(root, { prefix, mode, tx = null, preset = null, saveLabel = '', onSubmit, onCancel = null }) {
   const editing = mode === 'edit';
+  const inDialog = mode !== 'add';
+  const start = tx ?? preset ?? {};
   const p = (name) => `${prefix}-${name}`;
   const st = {
-    type: tx?.type ?? 'expense',
-    mainId: tx?.categoryId ?? null,
-    subId: tx?.subCategoryId ?? null,
-    date: tx?.date ?? todayStr(),
+    type: start.type ?? 'expense',
+    mainId: start.categoryId ?? null,
+    subId: start.subCategoryId ?? null,
+    date: start.date ?? todayStr(),
     showDate: editing,
-    showNote: Boolean(tx?.note),
+    showNote: Boolean(start.note),
+    // Loan taken (income under Loans): the due date follows the date until it is set by hand.
+    dueDate: start.loan?.dueDate ?? loans.oneMonthAfter(start.date ?? todayStr()),
+    dueTouched: Boolean(start.loan),
+    // Loan repaid (expense under Debt Payments): which loan, '' for none.
+    loanId: start.loanId ?? '',
   };
 
   put(root, html`
@@ -242,7 +256,7 @@ function createTxForm(root, { prefix, mode, tx = null, onSubmit, onCancel = null
       </div>
 
       <div>
-        <label class="field-label" for="${p('amount')}">Amount</label>
+        <label class="field-label" id="${p('amount-label')}" for="${p('amount')}">Amount</label>
         <div class="flex items-center rounded-2xl border border-slate-300 bg-white focus-within:ring-2 focus-within:ring-teal-600 dark:border-slate-600 dark:bg-slate-950">
           <span id="${p('symbol')}" class="pl-4 text-lg font-medium text-slate-600 dark:text-slate-400" aria-hidden="true"></span>
           <input id="${p('amount')}" type="text" style="outline: none" placeholder="0" autocomplete="off" autocapitalize="off" spellcheck="false"
@@ -261,6 +275,24 @@ function createTxForm(root, { prefix, mode, tx = null, onSubmit, onCancel = null
         <legend class="field-label">Sub-category</legend>
         <div id="${p('chips')}" class="flex flex-wrap gap-2"></div>
       </fieldset>
+
+      <div id="${p('loan')}" class="space-y-3" hidden>
+        <div>
+          <label class="field-label" for="${p('payable')}">Amount payable</label>
+          <input id="${p('payable')}" type="text" class="input tabular-nums" autocomplete="off" autocapitalize="off" spellcheck="false"
+                 enterkeyhint="done" aria-describedby="${p('payable-hint')}">
+          <p id="${p('payable-hint')}" class="mt-1 min-h-5 text-sm muted"></p>
+        </div>
+        <div>
+          <label class="field-label" for="${p('due')}">Due date</label>
+          <input id="${p('due')}" type="date" class="input">
+        </div>
+      </div>
+
+      <div id="${p('repay')}" hidden>
+        <label class="field-label" for="${p('loan-pick')}">Which loan?</label>
+        <select id="${p('loan-pick')}" class="input"></select>
+      </div>
 
       <div>
         <div class="flex items-center justify-between gap-2" id="${p('date-row')}">
@@ -281,11 +313,11 @@ function createTxForm(root, { prefix, mode, tx = null, onSubmit, onCancel = null
         </div>
       </div>
 
-      <div class="save-bar ${editing ? 'in-dialog' : ''}">
+      <div class="save-bar ${inDialog ? 'in-dialog' : ''}">
         <p id="${p('error')}" role="alert" class="save-error text-sm font-medium text-rose-700 dark:text-rose-300"></p>
         <div class="flex gap-2">
           <button type="submit" class="btn-primary flex-1" id="${p('save')}"></button>
-          ${editing ? html`<button type="button" class="btn-secondary" data-act="cancel">Cancel</button>` : ''}
+          ${inDialog ? html`<button type="button" class="btn-secondary" data-act="cancel">Cancel</button>` : ''}
         </div>
       </div>
     </form>`);
@@ -298,13 +330,23 @@ function createTxForm(root, { prefix, mode, tx = null, onSubmit, onCancel = null
   const gridEl = el('grid');
   const chipsEl = el('chips');
   const errorEl = el('error');
+  const payableEl = el('payable');
+  const dueEl = el('due');
+  const pickEl = el('loan-pick');
   const categories = () => store.getCategories();
-  const visible = () => schema.visibleMains(categories(), st.type, editing ? { mainId: st.mainId, subId: st.subId } : {});
+  const keep = editing || preset ? { mainId: start.categoryId, subId: start.subCategoryId } : {};
+  const visible = () => schema.visibleMains(categories(), st.type, keep);
+  const decimals = () => money.decimalsFor(currencyCode());
 
-  if (tx) {
-    amountEl.value = money.minorToDecimalString(tx.amount, money.decimalsFor(tx.currency));
-    noteEl.value = tx.note;
-  }
+  if (start.amount != null) amountEl.value = money.minorToDecimalString(start.amount, decimals());
+  if (start.note) noteEl.value = start.note;
+  if (start.loan) payableEl.value = money.minorToDecimalString(start.loan.payable, decimals());
+
+  // Which loan fields apply to the category chosen right now.
+  const takingLoan = () => st.type === 'income' && schema.isLoanCategory(categories(), st.mainId, st.subId);
+  const repaying = () => st.type === 'expense' && schema.repaysLoans(categories(), st.mainId);
+  // A new loan needs its payable amount; an old Loans entry may be saved without one, as before.
+  const payableRequired = () => !editing || Boolean(tx?.loan);
 
   function drawAmount() {
     const info = money.currencyInfo(currencyCode());
@@ -315,8 +357,56 @@ function createTxForm(root, { prefix, mode, tx = null, onSubmit, onCancel = null
   }
 
   function updateHint() {
-    const parsed = money.parseAmount(amountEl.value, money.decimalsFor(currencyCode()));
+    const parsed = money.parseAmount(amountEl.value, decimals());
     el('hint').textContent = !privacyOn() && parsed.minor ? money.formatMoney(parsed.minor, currencyCode()) : '';
+    updateCostHint();
+  }
+
+  /** Under "Amount payable": what the loan costs, once both amounts make sense. */
+  function updateCostHint() {
+    const received = money.parseAmount(amountEl.value, decimals()).minor;
+    const payable = money.parseAmount(payableEl.value, decimals()).minor;
+    let text = 'What the lender said you must pay back, including their charge.';
+    if (received > 0 && payable >= received) {
+      const cost = payable - received;
+      text = privacyOn() ? `This loan costs ${fmtPct.format(cost / received)} of what you received.`
+        : `This loan costs ${money.formatMoney(cost, currencyCode())} (${fmtPct.format(cost / received)}).`;
+    }
+    el('payable-hint').textContent = text;
+  }
+
+  /** "MoKash · USh 275,000 left · due 10 Jan". With Privacy Mode on, no amounts. */
+  function loanOptionText(loan, left) {
+    const name = loan.note || (privacyOn() ? `Loan taken ${fmtShortDate.format(dateFromStr(loan.date))}`
+      : `Loan of ${money.formatMoney(loan.received, currencyCode())} on ${fmtShortDate.format(dateFromStr(loan.date))}`);
+    const leftText = privacyOn() ? '' : ` · ${money.formatMoney(Math.max(0, left), currencyCode())} left`;
+    return `${name}${leftText} · due ${fmtShortDate.format(dateFromStr(loan.dueDate))}`;
+  }
+
+  function drawLoan() {
+    const taking = takingLoan();
+    const repay = repaying();
+    el('loan').hidden = !taking;
+    el('amount-label').textContent = taking ? 'Amount received' : 'Amount';
+    payableEl.classList.toggle('privacy-mask', privacyOn());
+    payableEl.inputMode = decimals() === 0 ? 'numeric' : 'decimal';
+    payableEl.required = taking && payableRequired();
+    dueEl.value = st.dueDate;
+    updateCostHint();
+
+    // Open loans, plus the one this repayment already belongs to (it may be paid off by it).
+    const book = loans.buildLoans(store.getTransactions());
+    const choices = book.list.filter((l) => l.status !== 'paid' || l.id === st.loanId);
+    if (st.loanId && !book.byId.has(st.loanId)) st.loanId = '';
+    el('repay').hidden = !repay || choices.length === 0;
+    pickEl.replaceChildren(
+      new Option('None (not a tracked loan)', ''),
+      ...choices.map((l) => {
+        const mine = tx?.loanId === l.id ? tx.amount : 0; // an edit doesn't count against itself
+        return new Option(loanOptionText(l, l.left + mine), l.id, false, l.id === st.loanId);
+      }),
+    );
+    pickEl.value = st.loanId;
   }
 
   function drawGrid() {
@@ -359,14 +449,14 @@ function createTxForm(root, { prefix, mode, tx = null, onSubmit, onCancel = null
   }
 
   function drawSave() {
-    el('save').textContent = editing ? 'Save changes' : `Save ${st.type}`;
+    el('save').textContent = editing ? 'Save changes' : saveLabel || `Save ${st.type}`;
   }
 
-  function drawAll() { drawAmount(); drawGrid(); drawChips(); drawNote(); drawDate(); drawSave(); }
+  function drawAll() { drawAmount(); drawGrid(); drawChips(); drawLoan(); drawNote(); drawDate(); drawSave(); }
 
   function clearError() {
     errorEl.textContent = '';
-    for (const field of [amountEl, dateEl, noteEl]) field.removeAttribute('aria-invalid');
+    for (const field of [amountEl, dateEl, noteEl, payableEl, dueEl, pickEl]) field.removeAttribute('aria-invalid');
   }
 
   function fail(message, field = null) {
@@ -386,21 +476,36 @@ function createTxForm(root, { prefix, mode, tx = null, onSubmit, onCancel = null
     if (schema.noteRequired(categories(), st.mainId, st.subId) && !note) {
       return fail('Please add a note: "Other (Specify)" needs a description.', noteEl);
     }
+    let loan = null;
+    if (takingLoan() && (payableEl.value.trim() || payableRequired())) {
+      const payable = money.parseAmount(payableEl.value, decimals);
+      if (payable.error) {
+        return fail(payable.error === 'empty' ? 'Enter the amount payable: what the lender said you must pay back.'
+          : amountMessage(payable.error, code, decimals), payableEl);
+      }
+      if (!st.dueDate) return fail('Choose the due date.', dueEl);
+      loan = { payable: payable.minor, dueDate: st.dueDate };
+    }
+    const loanId = repaying() && st.loanId ? st.loanId : null;
     try {
-      onSubmit({ type: st.type, amount: parsed.minor, categoryId: st.mainId, subCategoryId: st.subId, date: st.date, note });
+      onSubmit({ type: st.type, amount: parsed.minor, categoryId: st.mainId, subCategoryId: st.subId, date: st.date, note, loan, loanId });
     } catch (err) {
       if (!isFriendly(err)) throw err;
       return fail(err.message);
     }
-    if (!editing) reset();
+    if (!inDialog) reset();
     return undefined;
   }
 
   /** Clear the form back to its defaults and put the cursor in Amount, ready for the next one. */
   function reset() {
-    Object.assign(st, { type: 'expense', mainId: null, subId: null, date: todayStr(), showDate: false, showNote: false });
+    Object.assign(st, {
+      type: 'expense', mainId: null, subId: null, date: todayStr(), showDate: false, showNote: false,
+      dueDate: loans.oneMonthAfter(todayStr()), dueTouched: false, loanId: '',
+    });
     amountEl.value = '';
     noteEl.value = '';
+    payableEl.value = '';
     form.querySelector(`input[name="${p('type')}"][value="expense"]`).checked = true;
     clearError();
     drawAll();
@@ -409,13 +514,22 @@ function createTxForm(root, { prefix, mode, tx = null, onSubmit, onCancel = null
 
   form.addEventListener('change', (e) => {
     const { name, value } = e.target;
-    if (name === p('type')) { st.type = value; st.mainId = null; st.subId = null; drawGrid(); drawChips(); drawNote(); drawSave(); }
-    else if (name === p('cat')) { st.mainId = value; st.subId = null; drawChips(); drawNote(); }
-    else if (name === p('sub')) { st.subId = value; drawNote(); }
-    else if (e.target === dateEl) { st.date = value; drawDate(); }
+    if (name === p('type')) { st.type = value; st.mainId = null; st.subId = null; drawGrid(); drawChips(); drawLoan(); drawNote(); drawSave(); }
+    else if (name === p('cat')) { st.mainId = value; st.subId = null; drawChips(); drawLoan(); drawNote(); }
+    else if (name === p('sub')) { st.subId = value; drawLoan(); drawNote(); }
+    else if (e.target === dateEl) {
+      st.date = value;
+      if (!st.dueTouched && value) st.dueDate = loans.oneMonthAfter(value);
+      drawDate();
+      dueEl.value = st.dueDate;
+    } else if (e.target === dueEl) { st.dueDate = value; st.dueTouched = true; }
+    else if (e.target === pickEl) st.loanId = value;
     clearError();
   });
-  form.addEventListener('input', (e) => { if (e.target === amountEl) { updateHint(); clearError(); } });
+  form.addEventListener('input', (e) => {
+    if (e.target === amountEl) { updateHint(); clearError(); }
+    else if (e.target === payableEl) { updateCostHint(); clearError(); }
+  });
   form.addEventListener('click', (e) => {
     const act = e.target.closest('[data-act]')?.dataset.act;
     if (act === 'toggle-date') { st.showDate = true; drawDate(); dateEl.focus(); }
@@ -433,7 +547,7 @@ function createTxForm(root, { prefix, mode, tx = null, onSubmit, onCancel = null
       // Chrome can leave it unable to take text until it is genuinely re-focused.
       if (document.activeElement === amountEl) amountEl.blur();
       amountEl.focus();
-      if (editing) amountEl.select();
+      if (inDialog) amountEl.select();
     },
   };
 }
@@ -460,9 +574,68 @@ function editTransaction(id) {
   form.focusAmount();
 }
 
+/** A new Debt Payments expense, pre-filled to pay off what is left on one loan. */
+function recordRepayment(loanId) {
+  const loan = loans.buildLoans(store.getTransactions()).byId.get(loanId);
+  if (!loan) return;
+  const debt = store.getCategories().find((m) => m.repaysLoans);
+  if (!debt) { toast('Debt Payments is missing, so a repayment has nowhere to go.'); return; }
+  const sub = debt.subs.find((x) => x.id === `${debt.id}.personal-loans` && x.enabled) ?? null;
+  const { dlg } = mountDialog(html`
+    <div class="p-5">
+      <h2 id="dlg-title" class="mb-4 text-lg font-semibold">Record repayment</h2>
+      <div id="repay-root"></div>
+    </div>`);
+  const form = createTxForm($('#repay-root', dlg), {
+    prefix: 'repay',
+    mode: 'dialog',
+    preset: { type: 'expense', amount: Math.max(0, loan.left), categoryId: debt.id, subCategoryId: sub?.id ?? null, loanId, date: todayStr() },
+    saveLabel: 'Save repayment',
+    onSubmit: (payload) => {
+      const tx = store.addTransaction(payload);
+      dlg.close('saved');
+      toast('Repayment saved', { action: 'Undo', onAction: () => guard(() => store.deleteTransaction(tx.id)) });
+    },
+    onCancel: () => dlg.close(''),
+  });
+  form.focusAmount();
+}
+
 /* ================================================================== */
 /* Month view                                                          */
 /* ================================================================== */
+
+/** "in 21 days" / "tomorrow" / "today" / "overdue by 3 days". */
+function dueText(days) {
+  if (days > 1) return `in ${days} days`;
+  if (days === 1) return 'tomorrow';
+  if (days === 0) return 'today';
+  return `overdue by ${plural(-days, 'day')}`;
+}
+
+const loanTitle = (loan) => loan.note
+  || html`Loan of ${amountHtml(loan.received)} on ${fmtShortDate.format(dateFromStr(loan.date))}`;
+
+/** Every unpaid loan: what is left, when it is due, what it costs. Not tied to the month shown. */
+function openLoansHtml(book) {
+  if (!book.open.length) return '';
+  return html`
+    <section class="card" aria-labelledby="h-loans">
+      <h2 id="h-loans" class="card-title">Open loans</h2>
+      <ul class="divide-y divide-slate-200 dark:divide-slate-800">
+        ${book.open.map((l) => html`
+          <li class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 py-3 first:pt-0 last:pb-0">
+            <div class="min-w-0 flex-1">
+              <p class="break-words font-medium">${loanTitle(l)}</p>
+              <p class="text-sm"><strong class="tabular-nums">${amountHtml(l.left)}</strong> <span class="muted">of ${amountHtml(l.payable)} left</span></p>
+              <p class="text-sm ${l.status === 'overdue' ? 'font-medium text-rose-700 dark:text-rose-300' : 'muted'}">Due ${fmtShortDate.format(dateFromStr(l.dueDate))} · ${dueText(l.days)}</p>
+              <p class="text-sm muted">Cost ${amountHtml(l.cost)} (${fmtPct.format(l.cost / l.received)})</p>
+            </div>
+            <button type="button" class="btn-secondary" data-act="repay-loan" data-id="${l.id}" data-key="repay:${l.id}">Record repayment</button>
+          </li>`)}
+      </ul>
+    </section>`;
+}
 
 function tileHtml(label, minor, { note = '', wide = false } = {}) {
   return html`
@@ -472,16 +645,32 @@ function tileHtml(label, minor, { note = '', wide = false } = {}) {
     </div>`;
 }
 
-function rowHtml(t, cats) {
+/** A small line under a loan or a repayment in the list, so it doesn't read as income or spending. */
+function loanTagHtml(t, book) {
+  const tag = (text) => html`<p class="text-xs font-medium text-amber-800 dark:text-amber-300">${text}</p>`;
+  if (loans.isLoanEntry(t)) {
+    const loan = book.byId.get(t.id);
+    if (!loan) return '';
+    return tag(loan.status === 'paid' ? 'Loan · paid' : html`Loan · ${amountHtml(loan.left)} left`);
+  }
+  if (loans.isRepayment(t)) {
+    const cost = book.costShareOf(t.id);
+    return tag(cost ? html`Loan repayment · ${amountHtml(cost)} of it is the loan's cost` : 'Loan repayment');
+  }
+  return '';
+}
+
+function rowHtml(t, cats, book) {
   const label = schema.labelFor(cats, t.categoryId, t.subCategoryId);
   const title = label.sub ? `${label.main} › ${label.sub}` : label.main;
   const bucket = schema.bucketOf(cats, t);
-  const tone = { income: 'text-emerald-700 dark:text-emerald-400', savings: 'text-sky-700 dark:text-sky-400', spending: '' }[bucket];
+  const tone = { income: 'text-emerald-700 dark:text-emerald-400', savings: 'text-sky-700 dark:text-sky-400' }[bucket] ?? '';
   return html`
     <li class="grid grid-cols-[auto_1fr_auto] items-center gap-x-3 gap-y-0 px-3 py-2 sm:grid-cols-[auto_1fr_auto_auto]">
       <span class="dot" style="--cat: ${label.color}" aria-hidden="true">${label.subEmoji || label.emoji}</span>
       <div class="min-w-0">
         <p class="line-clamp-2 break-words font-medium">${title}</p>
+        ${loanTagHtml(t, book)}
         ${t.note ? html`<p class="line-clamp-2 break-words text-sm muted">${t.note}</p>` : ''}
       </div>
       <p class="text-right font-semibold tabular-nums ${tone}">${amountHtml(t.amount, t.type === 'income' ? '+' : '−')}</p>
@@ -499,7 +688,8 @@ function monthHtml() {
   const [first, last] = [months[0], months.at(-1)];
 
   const inMonth = live.filter((t) => monthOf(t.date) === ui.month);
-  const totals = schema.summarize(inMonth, cats);
+  const book = loans.buildLoans(live);
+  const totals = schema.summarize(inMonth, cats, book);
 
   const mainChoices = cats.filter((m) => ui.filterType === 'all' || m.type === ui.filterType);
   if (ui.filterMain !== 'all' && !mainChoices.some((m) => m.id === ui.filterMain)) ui.filterMain = 'all';
@@ -516,6 +706,7 @@ function monthHtml() {
 
   return html`
     <div class="space-y-4">
+      ${openLoansHtml(book)}
       <div class="flex items-center justify-between">
         <button type="button" class="icon-btn" data-act="prev-month" data-key="prev" aria-label="Previous month" ${ui.month <= first ? 'disabled' : ''}>${icon('left')}</button>
         <h2 id="h-month" tabindex="-1" class="text-lg font-semibold" aria-live="polite">${fmtMonth.format(dateFromStr(`${ui.month}-01`))}</h2>
@@ -527,6 +718,14 @@ function monthHtml() {
         ${tileHtml('Expenses', totals.spending, { note: 'excl. savings' })}
         ${tileHtml('Savings & investments', totals.savings)}
         ${tileHtml('Net balance', totals.net)}
+        ${totals.borrowed || totals.repaid ? html`
+        <div class="card col-span-2">
+          <dt class="text-sm font-medium muted">Loans <span class="font-normal">not income or expenses; only their cost is an expense</span></dt>
+          <dd class="mt-1 flex flex-wrap gap-x-6 gap-y-1 text-lg font-semibold tabular-nums">
+            <span><span class="text-sm font-normal muted">Borrowed</span> ${amountHtml(totals.borrowed)}</span>
+            <span><span class="text-sm font-normal muted">Repaid</span> ${amountHtml(totals.repaid)}</span>
+          </dd>
+        </div>` : ''}
       </dl>
 
       <div class="grid grid-cols-2 gap-3">
@@ -554,7 +753,7 @@ function monthHtml() {
         <section aria-label="${dayLabel(day.date)}">
           <h3 class="mb-1 px-1 text-sm font-semibold muted">${dayLabel(day.date)}</h3>
           <ul class="divide-y divide-slate-200 overflow-hidden rounded-2xl border border-slate-200 bg-white dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900">
-            ${day.items.map((t) => rowHtml(t, cats))}
+            ${day.items.map((t) => rowHtml(t, cats, book))}
           </ul>
         </section>`)}</div>`
       : html`<p class="card text-center muted">${inMonth.length ? 'Nothing matches these filters.' : 'Nothing logged this month yet.'}</p>`}
@@ -575,8 +774,10 @@ function wireMonth() {
     if (act === 'prev-month') { ui.month = shiftMonth(ui.month, -1); renderMonth(); }
     else if (act === 'next-month') { ui.month = shiftMonth(ui.month, 1); renderMonth(); }
     else if (act === 'edit-tx') editTransaction(id);
+    else if (act === 'repay-loan') recordRepayment(id);
     else if (act === 'delete-tx') {
-      guard(() => store.deleteTransaction(id));
+      // A blocked delete (a loan that still has repayments) shows why instead of "deleted".
+      if (!guard(() => { store.deleteTransaction(id); return true; })) return;
       toast('Transaction deleted', { action: 'Undo', onAction: () => guard(() => store.restoreTransaction(id)) });
     }
   });
@@ -874,8 +1075,9 @@ function barsCard(d) {
   const { live, cats, code } = d;
   const hide = privacyOn();
   const keys = Array.from({ length: 6 }, (_, i) => insights.shiftMonth(ui.month, i - 5));
+  const book = loans.buildLoans(live);
   const rows = keys.map((key) => {
-    const totals = schema.summarize(live.filter((t) => monthOf(t.date) === key), cats);
+    const totals = schema.summarize(live.filter((t) => monthOf(t.date) === key), cats, book);
     return { key, income: totals.income, expenses: totals.spending };
   });
   const top = Math.max(...rows.flatMap((r) => [r.income, r.expenses]));
@@ -1599,7 +1801,9 @@ async function resetDataFlow() {
       // Show final confirmation
       if (!confirm(`Delete ${toDelete.length} transaction${toDelete.length === 1 ? '' : 's'}? This cannot be undone.`)) return;
 
-      for (const t of toDelete) store.deleteTransaction(t.id);
+      // Repayments go before the loans they pay back: a loan with live repayments can't be deleted.
+      const ordered = [...toDelete].sort((a, b) => Number(loans.isLoanEntry(a)) - Number(loans.isLoanEntry(b)));
+      for (const t of ordered) store.deleteTransaction(t.id);
       toast(`Deleted ${plural(toDelete.length, 'transaction')}`);
       renderMonth();
       done();
@@ -2390,7 +2594,8 @@ function wireShell() {
 function saveFromEntry(payload) {
   const tx = store.addTransaction(payload);
   const label = schema.labelFor(store.getCategories(), tx.categoryId, tx.subCategoryId);
-  toast(`${tx.type === 'income' ? 'Income' : 'Expense'} saved · ${label.main}${label.sub ? ` › ${label.sub}` : ''}`, {
+  const what = loans.isLoanEntry(tx) ? 'Loan' : loans.isRepayment(tx) ? 'Repayment' : tx.type === 'income' ? 'Income' : 'Expense';
+  toast(`${what} saved · ${label.main}${label.sub ? ` › ${label.sub}` : ''}`, {
     action: 'Undo',
     onAction: () => { guard(() => store.deleteTransaction(tx.id)); entryForm.focusAmount(); },
   });

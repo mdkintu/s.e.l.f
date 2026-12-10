@@ -18,6 +18,7 @@
 
 import { formatMoney, currencyInfo } from './money.js';
 import { bucketOf, findMain, summarize } from './schema.js';
+import { buildLoans } from './loans.js';
 
 /* ================================================================== */
 /* The model — one constant, so swapping it is one edit                */
@@ -93,7 +94,9 @@ const TOP_UNUSUAL = 3;
  * Everything the app can say about one month, as integers. No formatting, no wording.
  *
  * "Spending" excludes Savings & Investments, exactly as the Month screen does; savings is its
- * own figure. Only live (non-deleted) transactions count.
+ * own figure. Only live (non-deleted) transactions count. A loan taken is not income, and of a
+ * repayment only its share of the loan's cost is spending (see loans.js); repayments are never
+ * "unusual".
  *
  * "Unusual": a spending transaction in this month that is MORE than twice the average of the
  * OTHER transactions in the same sub-category (across all months, itself left out so a single
@@ -105,8 +108,9 @@ export function computeInsights({ transactions, categories, month }) {
   const prevMonth = shiftMonth(month, -1);
   const prevTx = live.filter((t) => monthOf(t.date) === prevMonth);
 
-  const totals = summarize(cur, categories);
-  const prev = prevTx.length ? summarize(prevTx, categories) : null;
+  const loans = buildLoans(transactions);
+  const totals = summarize(cur, categories, loans);
+  const prev = prevTx.length ? summarize(prevTx, categories, loans) : null;
 
   const nameOf = (id) => findMain(categories, id)?.name ?? 'Unknown category';
   const subNameOf = (t) => (t.subCategoryId ? findMain(categories, t.categoryId)?.subs.find((s) => s.id === t.subCategoryId)?.name ?? null : null);
@@ -116,11 +120,14 @@ export function computeInsights({ transactions, categories, month }) {
   // Spending by sub-category (or by the main when no sub was chosen).
   const subs = new Map();
   for (const t of cur) {
-    if (bucketOf(categories, t) !== 'spending') continue;
-    mains.set(t.categoryId, (mains.get(t.categoryId) ?? 0) + t.amount);
+    const bucket = bucketOf(categories, t);
+    // The same amounts the totals count as spending: a repayment adds only its share of the cost.
+    const amount = bucket === 'spending' ? t.amount : bucket === 'repaid' ? loans.costShareOf(t.id) : 0;
+    if (!amount) continue;
+    mains.set(t.categoryId, (mains.get(t.categoryId) ?? 0) + amount);
     const key = `${t.categoryId}|${t.subCategoryId ?? ''}`;
     const entry = subs.get(key) ?? { mainName: nameOf(t.categoryId), subName: subNameOf(t), amount: 0 };
-    entry.amount += t.amount;
+    entry.amount += amount;
     subs.set(key, entry);
   }
   const byMain = [...mains].map(([id, amount]) => ({ id, name: nameOf(id), amount, pct: pct(amount, totals.spending) }))
@@ -232,7 +239,9 @@ export function factLines(facts, fmt) {
   add('income', `Income: ${fmt.money(totals.income)}`, 'headline');
   add('spending', `Spending, not counting savings: ${fmt.money(totals.spending)}`, 'headline');
   add('savings', `Saved or invested: ${fmt.money(totals.savings)}`, 'headline');
-  add('net', `Net balance, meaning income minus spending and savings: ${fmt.money(totals.net)}`, 'headline');
+  add('net', totals.borrowed || totals.repaid
+    ? `Net balance, meaning income and money borrowed, minus spending, savings and loan repayments: ${fmt.money(totals.net)}`
+    : `Net balance, meaning income minus spending and savings: ${fmt.money(totals.net)}`, 'headline');
 
   if (facts.savingsRate) {
     add('savings-rate', `Savings rate: ${facts.savingsRate.pct}% of income went to savings and investments`, 'change');
