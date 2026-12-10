@@ -72,8 +72,8 @@ Design: `docs/superpowers/specs/2026-12-10-loan-tracking-design.md`
 | `js/sync.js`, `js/sync-worker.js`, `js/sync-config.js` | Supabase sync (config points at a real project) |
 | `js/ai-worker.js` | On-device AI model, with its own network guard |
 | `index.html` | Page structure, CSP meta tag, Tailwind styles (172 lines) |
-| `_headers`, `vercel.json` | Per-worker CSP headers (Netlify/Vercel only) |
-| `tests/*.test.mjs` | 192 Node tests, all passing: logic, crypto, insights, sync, SQL, loans |
+| `.htaccess`, `_headers`, `vercel.json` | Per-worker CSP headers (Namecheap/LiteSpeed, Netlify, Vercel); `tests/headers.test.mjs` keeps them identical |
+| `tests/*.test.mjs` | 195 Node tests, all passing: logic, crypto, insights, sync, SQL, loans, headers |
 
 ## Recent Changes (2026-09-21 to 22)
 
@@ -117,15 +117,15 @@ Design: `docs/superpowers/specs/2026-12-10-loan-tracking-design.md`
 |-------|--------|-----------|
 | Excel import incomplete (21 months) | ⏳ In progress | Only use September verified |
 | No recurring transactions | ⏳ TODO | Add each by hand |
-| On Namecheap, `_headers`/`vercel.json` are ignored, so the workers get no CSP header | ⏳ TODO: add an `.htaccess` rule | Each worker's own fetch guard still applies |
 | A device still running the old app drops loan details if it edits a loan entry | After deploy | Reload the app on every device |
 | `sync.test.mjs` "the server only ever receives ciphertext" timed out once under full-suite load | Flaky (timing) | Rerun |
 
 ## Deployment
 
-- **Current:** `self.tergym.com` (Namecheap via FTP). Upload `index.html`, `js/`, `vendor/`, `supabase/`.
+- **Current:** `self.tergym.com` (Namecheap via FTP, served by LiteSpeed). Upload `index.html`, `.htaccess` (hidden file: check it went up), `js/`, `vendor/`, `supabase/`.
+- **Check headers after upload:** `curl -sI https://self.tergym.com/js/sync-worker.js | grep -i content-security-policy` (was missing on 2026-12-10)
 - **Last Deploy:** the branding update (commit `aab1888`)
-- **Changed since then, upload next:** `js/app.js`, `js/money.js`, `js/schema.js`, `js/store.js`, `js/insights.js`, `js/loans.js` (new)
+- **Changed since then, upload next:** `.htaccess` (new), `js/app.js`, `js/money.js`, `js/schema.js`, `js/store.js`, `js/insights.js`, `js/loans.js` (new)
 
 ## Quick Commands
 

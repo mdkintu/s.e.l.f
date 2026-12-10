@@ -1,0 +1,28 @@
+# Apache and LiteSpeed (Namecheap shared hosting). Each Worker gets its own
+# Content-Security-Policy, naming the only hosts it may reach. The same policies are in _headers
+# (Netlify) and vercel.json (Vercel); tests/headers.test.mjs keeps the three identical.
+#
+# The PAGE's policy is a <meta> tag in index.html and stays `connect-src 'none'`. A <meta> policy
+# does NOT reach a Worker loaded from a URL, so without these headers a worker's network access
+# would be limited only by the guard inside its own source. These make the BROWSER enforce it.
+#
+# Upload this file next to index.html. FTP clients and file managers often hide names that start
+# with a dot: turn on "show hidden files" to check it is there. To confirm it works:
+#   curl -sI https://YOUR-DOMAIN/js/sync-worker.js | grep -i content-security-policy
+#
+# 'wasm-unsafe-eval' is required to run WebAssembly.
+
+<IfModule mod_headers.c>
+  # Step 3: the on-device AI. May fetch the model, and nothing else.
+  # Keep in step with MODEL_HOSTS in js/ai-worker.js.
+  <Files "ai-worker.js">
+    Header set Content-Security-Policy "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' https://huggingface.co https://*.hf.co; base-uri 'none'"
+  </Files>
+
+  # Step 4: sync. May reach Supabase, and nothing else. The Supabase client itself is served from
+  # this site (vendor/supabase/), so no CDN is named here.
+  # If you self-host Supabase, replace the wildcard with your own origin.
+  <Files "sync-worker.js">
+    Header set Content-Security-Policy "default-src 'none'; script-src 'self'; connect-src 'self' https://*.supabase.co https://*.supabase.in; base-uri 'none'"
+  </Files>
+</IfModule>

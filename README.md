@@ -25,13 +25,16 @@ python3 -m http.server 8000     # or: npx serve
 
 **Option 1: Namecheap (or any shared hosting)**
 
-Upload these folders to `public_html/` via FTP or your host's file manager:
+Upload these to `public_html/` (or the folder your domain points at) via FTP or your host's file manager:
 - `index.html`
+- `.htaccess` — the workers' Content-Security-Policy headers. Names starting with a dot are often
+  hidden: turn on "show hidden files" in your FTP client or file manager to see that it went up.
 - `js/` folder
 - `vendor/` folder  
 - `supabase/` folder
 
-Then visit your domain. HTTPS is required for encryption to work.
+Then visit your domain. HTTPS is required for encryption to work. To confirm the headers are on,
+`curl -sI https://YOUR-DOMAIN/js/sync-worker.js | grep -i content-security-policy` should print one line.
 
 **Option 2: Netlify or Vercel**
 
@@ -58,7 +61,7 @@ Push to GitHub and import your repo. Both platforms auto-deploy on every push.
 | `js/sync-config.js` | **Step 4.** Your project URL and anon key. Empty means sync is off |
 | `supabase/schema.sql` | **Step 4.** The table, its Row Level Security policies and indexes. Paste into the SQL editor |
 | `vendor/supabase/` | **Step 4.** The Supabase client, served from this app rather than a CDN |
-| `_headers`, `vercel.json` | A Content-Security-Policy header for each Worker (Netlify / Vercel) |
+| `.htaccess`, `_headers`, `vercel.json` | A Content-Security-Policy header for each Worker (Apache/LiteSpeed e.g. Namecheap / Netlify / Vercel). `tests/headers.test.mjs` keeps the three identical |
 | `js/backup.js` | CSV builder and file download helper |
 | `js/loans.js` | Loans taken: what is left, when it is due, what it cost, and each repayment's share of that cost. Pure |
 | `tests/logic.test.mjs` | Step 1 logic tests (money, categories, totals, storage, backups) |
@@ -298,7 +301,7 @@ Three layers enforce this, so no single one is trusted alone:
 1. The page's `<meta>` policy keeps `connect-src 'none'`: **the page itself can't make requests at all.**
 2. The worker's own guard (`js/ai-worker.js`) refuses every non-local request unless a download was just confirmed,
    and even then allows only `huggingface.co` and `*.hf.co`.
-3. `_headers` (Netlify) and `vercel.json` give the worker a **`Content-Security-Policy` response header**:
+3. `.htaccess` (Apache/LiteSpeed, e.g. Namecheap), `_headers` (Netlify) and `vercel.json` give the worker a **`Content-Security-Policy` response header**:
    `connect-src 'self' https://huggingface.co https://*.hf.co`. A `<meta>` policy does not reach a worker loaded from
    a URL, so this header is what makes the *browser* enforce it. Keep those hosts in step with `MODEL_HOSTS` in the worker.
 
@@ -394,7 +397,7 @@ the server was sealed with the old key.
 
 The page keeps `connect-src 'none'` — **it still cannot open a connection to anything.** All network
 access is in `js/sync-worker.js`, which gets its own Content-Security-Policy response header naming
-Supabase and nothing else (`_headers`, `vercel.json`), plus a guard inside the worker itself. The
+Supabase and nothing else (`.htaccess`, `_headers`, `vercel.json`), plus a guard inside the worker itself. The
 Supabase client is **vendored** in `vendor/supabase/`, so no CDN is involved; the brief suggested a
 CDN, and switching back is one `importScripts` line plus a host in the header.
 
@@ -430,7 +433,7 @@ Merge (by UUID, newer edit wins) or Replace.
 node --test tests/*.test.mjs
 ```
 
-192 tests, no dependencies. The Step 2 file checks the security properties themselves, not just
+195 tests, no dependencies. The Step 2 file checks the security properties themselves, not just
 that the code runs: that nothing readable reaches storage, that the key is non-extractable, that
 the parameters actually used are the advertised ones (it re-derives the key independently and
 opens the vault with it), and that no failure path can lose data.
