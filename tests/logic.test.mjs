@@ -363,6 +363,62 @@ test('soft-deleted transactions are relabelled too, so a restore never mixes cur
   assert.deepEqual(store.getTransactions().map((t) => [t.currency, t.amount]), [['USD', 100000]]);
 });
 
+test('moving a sub-category takes its transactions with it: label, totals, edits and the sync queue', () => {
+  fresh();
+  const tx = add('Food', 'Dining Out', 5_000);
+  const gone = add('Food', 'Dining Out', 700);
+  store.deleteTransaction(gone.id);
+  const dining = subOf('Food', 'Dining Out');
+  const personal = mainOf('Personal Expenses');
+  store.saveCategories(schema.moveSubcategoryToParent(store.getCategories(), dining.id, personal.id));
+
+  const now = (id) => store.getTransactions().find((t) => t.id === id);
+  assert.equal(now(tx.id).categoryId, personal.id);
+  assert.equal(now(gone.id).categoryId, personal.id, 'deleted ones too, so a restore lands in the right place');
+  assert.equal(schema.labelFor(store.getCategories(), now(tx.id).categoryId, now(tx.id).subCategoryId).sub, 'Dining Out');
+  assert.equal(store.updateTransaction(tx.id, { note: 'still editable' }).note, 'still editable');
+  assert.ok(now(gone.id).updatedAt > gone.updatedAt, 'a move is an edit, so it syncs');
+  assert.ok(store.getSyncState().dirty.includes(gone.id));
+  assert.ok(store.getSyncState().dirty.includes('schema'));
+  const insightsByMain = store.getTransactions().filter((t) => !t.deleted && t.categoryId === mainOf('Food').id);
+  assert.equal(insightsByMain.length, 0, 'nothing is left counting under Food');
+});
+
+test('transactions left behind by an earlier move are repaired on load, keeping their edit time', () => {
+  fresh();
+  const cats = schema.defaultCategories();
+  const food = cats.find((m) => m.name === 'Food');
+  const dining = food.subs.find((x) => x.name === 'Dining Out');
+  const personal = cats.find((m) => m.name === 'Personal Expenses');
+  const moved = schema.moveSubcategoryToParent(cats, dining.id, personal.id);
+  const stranded = {
+    id: 'bbbbbbbb-0000-4000-8000-000000000001', type: 'expense', amount: 5000, currency: 'UGX',
+    categoryId: food.id, subCategoryId: dining.id, date: '2026-09-20', note: '',
+    createdAt: '2026-09-20T10:00:00.000Z', updatedAt: '2026-09-20T10:00:00.000Z', deleted: false,
+  };
+  localStorage.setItem('self.data', JSON.stringify({
+    schemaVersion: store.SCHEMA_VERSION, settings: { currency: 'UGX' }, categories: moved, transactions: [stranded],
+  }));
+  store.init();
+  const [now] = store.getTransactions();
+  assert.equal(now.categoryId, personal.id);
+  assert.equal(now.updatedAt, stranded.updatedAt, 'a repair is not an edit: it must not beat newer copies elsewhere');
+  assert.equal(store.updateTransaction(now.id, { note: 'fixed' }).note, 'fixed');
+});
+
+test('a backup made before a move merges into the moved tree', () => {
+  fresh();
+  const older = add('Food', 'Dining Out', 5_000);
+  const file = JSON.stringify(store.exportBackup());
+  localStorage.clear();
+  store.init();
+  store.saveCategories(schema.moveSubcategoryToParent(store.getCategories(), subOf('Food', 'Dining Out').id, mainOf('Personal Expenses').id));
+  store.applyImport(store.parseBackup(file), 'merge');
+  const now = store.getTransactions().find((t) => t.id === older.id);
+  assert.equal(now.categoryId, mainOf('Personal Expenses').id);
+  assert.equal(now.updatedAt, older.updatedAt);
+});
+
 /* ---------------------------------------------------------------- loans */
 
 const takeLoan = (received, payable, extra = {}) =>

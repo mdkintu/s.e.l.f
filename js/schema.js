@@ -219,6 +219,26 @@ export const isLoanCategory = (cats, mainId, subId) => findSub(cats, mainId, sub
 /** True when spending in this main category can pay back a tracked loan ("Debt Payments"). */
 export const repaysLoans = (cats, mainId) => findMain(cats, mainId)?.repaysLoans === true;
 
+/**
+ * A transaction names its main category AND its sub-category, and the tree is the authority on
+ * which main a sub belongs to. When a sub has moved (moveSubcategoryToParent here, or a tree that
+ * arrived by sync or import), point its transactions at the new parent, deleted ones included, so
+ * labels, totals and edits follow it. `stamp` marks them edited; leave it out for a repair that
+ * must not change edit times. → { transactions, moved: [ids] }; unchanged input when none moved.
+ */
+export function alignToTree(cats, transactions, stamp = null) {
+  const parentOf = new Map();
+  for (const main of cats) for (const sub of main.subs) parentOf.set(sub.id, main);
+  const moved = [];
+  const next = transactions.map((t) => {
+    const parent = t.subCategoryId ? parentOf.get(t.subCategoryId) : null;
+    if (!parent || parent.id === t.categoryId || parent.type !== t.type) return t;
+    moved.push(t.id);
+    return { ...t, categoryId: parent.id, ...(stamp ? { updatedAt: stamp } : {}) };
+  });
+  return { transactions: moved.length ? next : transactions, moved };
+}
+
 /** Every category id (main and sub) referenced by any transaction, deleted ones included. */
 export function usedCategoryIds(transactions) {
   const used = new Set();

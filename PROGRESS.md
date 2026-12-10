@@ -33,7 +33,7 @@ Design: `docs/superpowers/specs/2026-12-10-loan-tracking-design.md`
 ✅ Hierarchical categories (main + subcategories with emoji, color)  
 ✅ Built-in defaults + custom categories  
 ✅ Hide/show categories (hidden ones leave the entry form but keep their label in history)  
-✅ Move subcategories between parents (`schema.moveSubcategoryToParent()`)  
+✅ Move subcategories between parents (`schema.moveSubcategoryToParent()`); their transactions move too (`schema.alignToTree()`), and ones stranded by earlier moves are repaired on load, sync and import  
 ✅ Delete custom categories (only when no transaction uses them)  
 ✅ Reset categories to defaults
 
@@ -73,7 +73,7 @@ Design: `docs/superpowers/specs/2026-12-10-loan-tracking-design.md`
 | `js/ai-worker.js` | On-device AI model, with its own network guard |
 | `index.html` | Page structure, CSP meta tag, Tailwind styles (172 lines) |
 | `_headers`, `vercel.json` | Per-worker CSP headers (Netlify/Vercel only) |
-| `tests/*.test.mjs` | 188 Node tests, all passing: logic, crypto, insights, sync, SQL, loans |
+| `tests/*.test.mjs` | 192 Node tests, all passing: logic, crypto, insights, sync, SQL, loans |
 
 ## Recent Changes (2026-09-21 to 22)
 
@@ -119,7 +119,6 @@ Design: `docs/superpowers/specs/2026-12-10-loan-tracking-design.md`
 | No recurring transactions | ⏳ TODO | Add each by hand |
 | "Delete transactions by date" uses the browser's `confirm()`, unlike the rest of the app's dialogs | Minor | - |
 | On Namecheap, `_headers`/`vercel.json` are ignored, so the workers get no CSP header | ⏳ TODO: add an `.htaccess` rule | Each worker's own fetch guard still applies |
-| Moving a sub-category to another parent doesn't update the transactions already in it: they lose their sub-category label and can't be edited | ⏳ TODO (existed before loans) | Don't move a sub-category that has transactions |
 | A device still running the old app drops loan details if it edits a loan entry | After deploy | Reload the app on every device |
 | `sync.test.mjs` "the server only ever receives ciphertext" timed out once under full-suite load | Flaky (timing) | Rerun |
 

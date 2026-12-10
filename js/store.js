@@ -23,7 +23,7 @@
 
 import {
   defaultCategories, sanitizeCategories, mergeCategories, newId, noteRequired, findMain, findSub, SchemaError,
-  isLoanCategory, repaysLoans,
+  isLoanCategory, repaysLoans, alignToTree,
 } from './schema.js';
 import { DEFAULT_CURRENCY, isCurrencyCode, currencyInfo, rescale, formatMoney } from './money.js';
 import { isLoanEntry, isRepayment } from './loans.js';
@@ -252,7 +252,10 @@ function normalize(data) {
     seen.add(tx.id);
     transactions.push(tx);
   }
-  return { data: { schemaVersion: SCHEMA_VERSION, settings, ...stamps, categories, transactions }, skipped };
+  // Transactions stranded under a sub-category's old parent (a move before this was handled) are
+  // repaired here, quietly: same edit time, nothing queued, so no copy elsewhere is overwritten.
+  const { transactions: aligned } = alignToTree(categories, transactions);
+  return { data: { schemaVersion: SCHEMA_VERSION, settings, ...stamps, categories, transactions: aligned }, skipped };
 }
 
 const freshState = () => ({
@@ -699,7 +702,12 @@ export function changeCurrency(code) {
 /** Persist a tree produced by the schema.js editors. */
 export function saveCategories(categories) {
   requireOpen();
-  commit(touch({ ...state, categories: sanitizeCategories(categories), schemaUpdatedAt: nowIso() }, ['schema']));
+  const stamp = nowIso();
+  const tree = sanitizeCategories(categories);
+  // A sub-category moved to another parent takes its transactions along. That is an edit to
+  // each of them, so they are stamped and queued: other devices get the move with the tree.
+  const { transactions, moved } = alignToTree(tree, state.transactions, stamp);
+  commit(touch({ ...state, categories: tree, schemaUpdatedAt: stamp, transactions }, ['schema', ...moved]));
 }
 
 /* ------------------------------------------------------------------ */
@@ -984,7 +992,10 @@ export async function applyRemoteItems(rows) {
   if (applied) {
     // Anything replaced by a newer remote version no longer needs sending: this IS that version.
     const dirty = next.sync.dirty.filter((id) => !overwritten.has(id));
-    next = { ...next, transactions: [...byId.values()], sync: { ...next.sync, dirty } };
+    // A moved tree, or transactions logged elsewhere before the move reached that device: line
+    // them up with the tree here too, quietly, as on load.
+    const { transactions } = alignToTree(next.categories, [...byId.values()]);
+    next = { ...next, transactions, sync: { ...next.sync, dirty } };
     commit(next);
   }
   return { applied, kept, unreadable };
@@ -1155,5 +1166,7 @@ export function applyImport({ backup }, mode_) {
     categories: mergeCategories(state.categories, backup.categories),
     transactions: [...byId.values()],
   };
+  // A backup from before a move files its transactions under the old parent: follow this tree.
+  next.transactions = alignToTree(next.categories, next.transactions).transactions;
   commit(touch(next, everything(next)));
 }

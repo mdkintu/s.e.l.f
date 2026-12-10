@@ -430,6 +430,35 @@ test('two devices converge on the category tree and the currency', async () => {
   assert.equal(phone.use(() => phone.store.getSettings().currency), 'KES', 'and so did the currency');
 });
 
+test('a sub-category moved on one device carries every transaction in it, on both devices', async () => {
+  const server = makeServer();
+  const laptop = await makeDevice('move-laptop');
+  const phone = await makeDevice('move-phone');
+  const schema = await import('../js/schema.js');
+  const { sync: laptopSync } = await ready(laptop, server);
+  const { sync: phoneSync, result } = await ready(phone, server, { passphrase: 'phone side passphrase' });
+  await phone.useAsync(() => phoneSync.adoptKey(PASS, result.keyInfo));
+
+  const before = laptop.add(5_000, { sub: 'Dining Out' });
+  await laptop.useAsync(() => laptopSync.syncNow());
+  await phone.useAsync(() => phoneSync.syncNow());
+  // The phone logs one more in the old place before it hears about the move.
+  const late = phone.add(2_000, { sub: 'Dining Out' });
+
+  const dining = laptop.main('Food').subs.find((x) => x.name === 'Dining Out');
+  const personal = laptop.main('Personal Expenses');
+  laptop.use(() => laptop.store.saveCategories(schema.moveSubcategoryToParent(laptop.store.getCategories(), dining.id, personal.id)));
+  await laptop.useAsync(() => laptopSync.syncNow());
+  await phone.useAsync(() => phoneSync.syncNow());
+  await laptop.useAsync(() => laptopSync.syncNow());
+
+  for (const device of [laptop, phone]) {
+    const where = device.use(() => Object.fromEntries(device.store.getTransactions().map((t) => [t.id, t.categoryId])));
+    assert.equal(where[before.id], personal.id, `${device.name}: the older transaction moved`);
+    assert.equal(where[late.id], personal.id, `${device.name}: and so did the one logged before the move arrived`);
+  }
+});
+
 /* ================================================================== */
 /* Keys                                                                */
 /* ================================================================== */

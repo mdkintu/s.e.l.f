@@ -430,7 +430,7 @@ Merge (by UUID, newer edit wins) or Replace.
 node --test tests/*.test.mjs
 ```
 
-188 tests, no dependencies. The Step 2 file checks the security properties themselves, not just
+192 tests, no dependencies. The Step 2 file checks the security properties themselves, not just
 that the code runs: that nothing readable reaches storage, that the key is non-extractable, that
 the parameters actually used are the advertised ones (it re-derives the key independently and
 opens the vault with it), and that no failure path can lose data.
