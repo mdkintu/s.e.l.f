@@ -1,6 +1,6 @@
 # S.E.L.F System State Summary
 
-**Last Updated:** 2026-12-10 (loan tracking added; schema version 3)
+**Last Updated:** 2026-12-11 (loan tracking deployed; schema version 3)
 
 ## Tech Stack
 - **Language:** Vanilla JavaScript, ES modules, no build step
@@ -117,15 +117,19 @@ Design: `docs/superpowers/specs/2026-12-10-loan-tracking-design.md`
 |-------|--------|-----------|
 | Excel import incomplete (21 months) | ⏳ In progress | Only use September verified |
 | No recurring transactions | ⏳ TODO | Add each by hand |
-| A device still running the old app drops loan details if it edits a loan entry | After deploy | Reload the app on every device |
+| A device still running the old app drops loan details if it edits a loan entry | Deployed 2026-12-11 | Hard-refresh every device; check Loans shows "Amount payable" |
 | `sync.test.mjs` "the server only ever receives ciphertext" timed out once under full-suite load | Flaky (timing) | Rerun |
 
 ## Deployment
 
 - **Current:** `self.tergym.com` (Namecheap via FTP, served by LiteSpeed). Upload `index.html`, `.htaccess` (hidden file: check it went up), `js/`, `vendor/`, `supabase/`.
-- **Check headers after upload:** `curl -sI https://self.tergym.com/js/sync-worker.js | grep -i content-security-policy` (was missing on 2026-12-10)
-- **Last Deploy:** the branding update (commit `aab1888`)
-- **Changed since then, upload next:** `.htaccess` (new), `js/app.js`, `js/money.js`, `js/schema.js`, `js/store.js`, `js/insights.js`, `js/loans.js` (new)
+- **Check headers after upload:** `curl -sI https://self.tergym.com/js/sync-worker.js | grep -i content-security-policy` (on since 2026-12-11)
+- **Last Deploy:** 2026-12-11, commit `2818b57` (loan tracking, moved sub-category fix, delete-by-date dialog, `.htaccess`). Every live file checked against the repo; app loads with no console errors.
+- **Changed since then, upload next:** nothing
+- **Deploy tips:**
+  - Upload a new module (e.g. `js/loans.js`) before the files that import it, and `js/app.js` last.
+  - The FTP client can skip a file that already exists (`js/schema.js` was skipped once). Choose overwrite and compare sizes.
+  - The server sends no `Cache-Control`, so devices may keep old files for days. Hard-refresh (Ctrl+Shift+R); on phones clear cached files only, never site data.
 
 ## Quick Commands
 
