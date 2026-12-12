@@ -1,6 +1,6 @@
 # S.E.L.F System State Summary
 
-**Last Updated:** 2026-12-11 (loan tracking deployed; schema version 3)
+**Last Updated:** 2026-12-12 (transaction search added; schema version 3)
 
 ## Tech Stack
 - **Language:** Vanilla JavaScript, ES modules, no build step
@@ -39,7 +39,8 @@ Design: `docs/superpowers/specs/2026-12-10-loan-tracking-design.md`
 
 ### Views
 ✅ **Add:** Transaction entry form  
-✅ **Month:** previous/next month, totals (income, expenses excl. savings, savings & investments, net), filter by type and main category. No calendar and no text search.  
+✅ **Month:** previous/next month, totals (income, expenses excl. savings, savings & investments, net), filter by type and main category. No calendar.  
+✅ **Search (Month screen):** every month at once; notes, category names, exact amounts; every word must match; results by month and day with edit/delete and totals of the matches (`js/search.js`)  
 ✅ **Insights:** Income vs. expenses, trends, unusual transactions, top categories, charts, optional on-device AI summary  
 ✅ **Settings:** Currency, privacy mode, theme, categories, encryption, auto-lock, sync, data management
 
@@ -69,11 +70,12 @@ Design: `docs/superpowers/specs/2026-12-10-loan-tracking-design.md`
 | `js/crypto.js` | Key derivation, sealing/unsealing the vault (270 lines) |
 | `js/backup.js` | CSV builder + file download helper (55 lines) |
 | `js/loans.js` | Loan maths: left, due/overdue, cost, charge-first cost shares (pure) |
+| `js/search.js` | Which transactions match a search query, newest first (pure) |
 | `js/sync.js`, `js/sync-worker.js`, `js/sync-config.js` | Supabase sync (config points at a real project) |
 | `js/ai-worker.js` | On-device AI model, with its own network guard |
 | `index.html` | Page structure, CSP meta tag, Tailwind styles (172 lines) |
 | `.htaccess`, `_headers`, `vercel.json` | Per-worker CSP headers (Namecheap/LiteSpeed, Netlify, Vercel); `tests/headers.test.mjs` keeps them identical. `.htaccess` also sends `Cache-Control: no-cache` for html/js/mjs/wasm |
-| `tests/*.test.mjs` | 196 Node tests, all passing: logic, crypto, insights, sync, SQL, loans, headers |
+| `tests/*.test.mjs` | 208 Node tests, all passing: logic, crypto, insights, sync, SQL, loans, search, headers |
 
 ## Recent Changes (2026-09-21 to 22)
 
@@ -102,7 +104,7 @@ Design: `docs/superpowers/specs/2026-12-10-loan-tracking-design.md`
 2. Recurring transactions (daily/weekly/monthly)
 3. Budget setting + alerts
 4. Native Excel (.xlsx) export (CSV export already exists)
-5. Text search, and filtering by date range across months (type/category filters exist within a month)
+5. Filtering by date range (text search across months exists; type/category filters work within a month)
 6. Mobile responsiveness improvements
 
 ### Low Priority (Nice-to-Have)
@@ -125,7 +127,7 @@ Design: `docs/superpowers/specs/2026-12-10-loan-tracking-design.md`
 - **Current:** `self.tergym.com` (Namecheap via FTP, served by LiteSpeed). Upload `index.html`, `.htaccess` (hidden file: check it went up), `js/`, `vendor/`, `supabase/`.
 - **Check headers after upload:** `curl -sI https://self.tergym.com/js/sync-worker.js | grep -i content-security-policy` (on since 2026-12-11)
 - **Last Deploy:** 2026-12-11, commit `2818b57` (loan tracking, moved sub-category fix, delete-by-date dialog, `.htaccess`). Every live file checked against the repo; app loads with no console errors.
-- **Changed since then, upload next:** `.htaccess` (cache rule)
+- **Changed since then, upload next:** `js/search.js` (new, upload first), `.htaccess` (cache rule), `js/app.js` (last)
 - **Deploy tips:**
   - Upload a new module (e.g. `js/loans.js`) before the files that import it, and `js/app.js` last.
   - The FTP client can skip a file that already exists (`js/schema.js` was skipped once). Choose overwrite and compare sizes.

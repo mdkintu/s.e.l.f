@@ -8,6 +8,7 @@ import * as money from './money.js';
 import { passphraseStrength, MIN_PASSPHRASE } from './crypto.js';
 import * as insights from './insights.js';
 import * as loans from './loans.js';
+import { searchTransactions } from './search.js';
 import { donutChart, barChart, niceScale } from './charts.js';
 import { buildCsv, download, stamp } from './backup.js';
 import { createSync } from './sync.js';
@@ -46,6 +47,8 @@ const ICONS = {
   down: '<path d="M6 9l6 6 6-6"/>',
   left: '<path d="M15 6l-6 6 6 6"/>',
   right: '<path d="M9 6l6 6-6 6"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>',
+  x: '<path d="M6 6l12 12M18 6L6 18"/>',
 };
 const icon = (name, size = 22) => html`<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${new Safe(ICONS[name])}</svg>`;
 
@@ -112,6 +115,7 @@ const ui = {
   month: monthOf(todayStr()),
   filterType: 'all',
   filterMain: 'all',
+  query: '',         // the Month search box. Memory only, and cleared on lock: it can hold private text
   settingsType: 'expense',
   openMains: new Set(),
   // On-device AI. Held in memory only: a summary holds figures, so it never touches storage.
@@ -696,11 +700,6 @@ function monthHtml() {
   const shown = inMonth
     .filter((t) => (ui.filterType === 'all' || t.type === ui.filterType) && (ui.filterMain === 'all' || t.categoryId === ui.filterMain))
     .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt));
-  const days = [];
-  for (const t of shown) {
-    if (days.at(-1)?.date !== t.date) days.push({ date: t.date, items: [] });
-    days.at(-1).items.push(t);
-  }
   const option = (m) => html`<option value="${m.id}" ${ui.filterMain === m.id ? 'selected' : ''}>${m.emoji} ${m.name}${m.enabled ? '' : ' (hidden)'}</option>`;
   const filtered = ui.filterType !== 'all' || ui.filterMain !== 'all';
 
@@ -749,29 +748,127 @@ function monthHtml() {
       </div>
       ${filtered ? html`<p class="text-sm muted" aria-live="polite">Showing ${shown.length} of ${plural(inMonth.length, 'transaction')}. Totals above cover the whole month.</p>` : ''}
 
-      ${days.length ? html`<div class="space-y-4">${days.map((day) => html`
-        <section aria-label="${dayLabel(day.date)}">
-          <h3 class="mb-1 px-1 text-sm font-semibold muted">${dayLabel(day.date)}</h3>
-          <ul class="divide-y divide-slate-200 overflow-hidden rounded-2xl border border-slate-200 bg-white dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900">
-            ${day.items.map((t) => rowHtml(t, cats, book))}
-          </ul>
-        </section>`)}</div>`
+      ${shown.length ? dayListHtml(shown, cats, book)
       : html`<p class="card text-center muted">${inMonth.length ? 'Nothing matches these filters.' : 'Nothing logged this month yet.'}</p>`}
     </div>`;
 }
 
+/** Transactions (newest first) under a heading per day. `level` is the day headings' level. */
+function dayListHtml(items, cats, book, level = 3) {
+  const days = [];
+  for (const t of items) {
+    if (days.at(-1)?.date !== t.date) days.push({ date: t.date, items: [] });
+    days.at(-1).items.push(t);
+  }
+  return html`<div class="space-y-4">${days.map((day) => html`
+    <section aria-label="${dayLabel(day.date)}">
+      <h${level} class="mb-1 px-1 text-sm font-semibold muted">${dayLabel(day.date)}</h${level}>
+      <ul class="divide-y divide-slate-200 overflow-hidden rounded-2xl border border-slate-200 bg-white dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900">
+        ${day.items.map((t) => rowHtml(t, cats, book))}
+      </ul>
+    </section>`)}</div>`;
+}
+
+/* ---------- search: every month, from the box at the top of Month ---------- */
+
+const SEARCH_LIMIT = 200; // rows drawn; the count and the totals always cover every match
+let searchTimer = 0;
+
+// Drawn once per visit to the tab, never while typing: redrawing the box would lose the cursor
+// and break a phone keyboard mid-word. Only #month-body below it is redrawn.
+function searchBarHtml() {
+  return html`
+    <form role="search" class="relative mb-4" data-search>
+      <label for="m-search" class="sr-only">Search transactions</label>
+      <span class="pointer-events-none absolute inset-y-0 left-3 flex items-center muted">${icon('search', 20)}</span>
+      <input id="m-search" type="search" class="input pl-10 pr-12 [&::-webkit-search-cancel-button]:appearance-none"
+             value="${ui.query}" placeholder="Search notes, categories, amounts" aria-describedby="m-search-count"
+             autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
+      <button type="button" class="icon-btn absolute right-0 top-0 ${ui.query ? '' : 'hidden'}" data-act="clear-search" aria-label="Clear search">${icon('x', 20)}</button>
+    </form>`;
+}
+
+function searchHtml() {
+  const { categories: cats, transactions } = store.getState();
+  const live = transactions.filter((t) => !t.deleted);
+  const book = loans.buildLoans(live); // all of them, so a repayment's cost share is right
+  const matches = searchTransactions(live, cats, ui.query, money.currencyInfo(currencyCode()).decimals);
+  const totals = schema.summarize(matches, cats, book);
+  const monthCount = new Set(matches.map((t) => monthOf(t.date))).size;
+
+  const groups = [];
+  for (const t of matches.slice(0, SEARCH_LIMIT)) {
+    const key = monthOf(t.date);
+    if (groups.at(-1)?.key !== key) groups.push({ key, items: [] });
+    groups.at(-1).items.push(t);
+  }
+  const figures = [
+    ['Income', totals.income],
+    ['Expenses', totals.spending, 'excl. savings'],
+    ['Savings & investments', totals.savings],
+    ['Borrowed', totals.borrowed],
+    ['Repaid', totals.repaid],
+  ].filter(([, minor]) => minor);
+
+  return html`
+    <div class="space-y-4">
+      <div>
+        <h2 id="h-month" tabindex="-1" class="text-lg font-semibold">Search results</h2>
+        <p id="m-search-count" class="text-sm muted" aria-live="polite">${matches.length
+          ? `${plural(matches.length, 'match', 'matches')} in ${plural(monthCount, 'month')}`
+          : `No transactions match “${ui.query.trim()}”.`}</p>
+      </div>
+      ${figures.length ? html`<dl class="grid grid-cols-2 gap-3">${figures.map(([label, minor, note]) => tileHtml(label, minor, { note }))}</dl>` : ''}
+      ${matches.length > SEARCH_LIMIT ? html`<p class="text-sm muted">Showing the newest ${SEARCH_LIMIT} of ${matches.length.toLocaleString(locale)} matches. Add another word to narrow it down. The totals cover all of them.</p>` : ''}
+      ${groups.map((g) => html`
+        <section aria-labelledby="sm-${g.key}" class="space-y-2">
+          <h3 id="sm-${g.key}" class="px-1 font-semibold">${fmtMonth.format(dateFromStr(`${g.key}-01`))}</h3>
+          ${dayListHtml(g.items, cats, book, 4)}
+        </section>`)}
+    </div>`;
+}
+
+function clearSearch() {
+  clearTimeout(searchTimer);
+  ui.query = '';
+  const input = $('#m-search');
+  if (input) { input.value = ''; input.focus(); }
+  $('#view-month [data-act="clear-search"]')?.classList.add('hidden');
+  renderMonth();
+}
+
 function renderMonth() {
   const root = $('#view-month');
-  withFocus(root, () => put(root, monthHtml()));
+  if (!$('#m-search', root)) put(root, html`${searchBarHtml()}<div id="month-body"></div>`);
+  const body = $('#month-body', root);
+  withFocus(body, () => put(body, ui.query.trim() ? searchHtml() : monthHtml()));
 }
 
 function wireMonth() {
   const root = $('#view-month');
+  root.addEventListener('input', (e) => {
+    if (e.target.id !== 'm-search') return;
+    ui.query = e.target.value;
+    $('[data-act="clear-search"]', root)?.classList.toggle('hidden', !ui.query);
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => { if (!store.isLocked() && ui.tab === 'month') renderMonth(); }, 150);
+  });
+  root.addEventListener('keydown', (e) => {
+    if (e.target.id === 'm-search' && e.key === 'Escape' && ui.query) { e.preventDefault(); clearSearch(); }
+  });
+  root.addEventListener('submit', (e) => {
+    if (!e.target.matches('[data-search]')) return;
+    e.preventDefault(); // nothing to send anywhere; Enter just closes the phone keyboard
+    clearTimeout(searchTimer);
+    renderMonth();
+    $('#m-search', root)?.blur();
+  });
   root.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-act]');
     if (!btn || btn.disabled) return;
     const { act, id } = btn.dataset;
-    if (act === 'prev-month') { ui.month = shiftMonth(ui.month, -1); renderMonth(); }
+    if (act === 'clear-search') clearSearch();
+    else if (act === 'prev-month') { ui.month = shiftMonth(ui.month, -1); renderMonth(); }
     else if (act === 'next-month') { ui.month = shiftMonth(ui.month, 1); renderMonth(); }
     else if (act === 'edit-tx') editTransaction(id);
     else if (act === 'repay-loan') recordRepayment(id);
@@ -2246,6 +2343,8 @@ function wireAutoLock() {
 /** Nothing decrypted may survive a lock: forms, lists and toasts all go. */
 function teardownLedger() {
   entryForm = null;
+  ui.query = ''; // a search can hold private text
+  clearTimeout(searchTimer);
   hideToast();
   releaseAiForLock();
   sync.stop(); // the worker holds the session, so locking takes it down too

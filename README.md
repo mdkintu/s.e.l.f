@@ -65,14 +65,16 @@ Push to GitHub and import your repo. Both platforms auto-deploy on every push.
 | `.htaccess`, `_headers`, `vercel.json` | A Content-Security-Policy header for each Worker (Apache/LiteSpeed e.g. Namecheap / Netlify / Vercel). `tests/headers.test.mjs` keeps the three identical. `.htaccess` also sets `Cache-Control: no-cache` on pages, scripts and WebAssembly, which Netlify and Vercel already do by default |
 | `js/backup.js` | CSV builder and file download helper |
 | `js/loans.js` | Loans taken: what is left, when it is due, what it cost, and each repayment's share of that cost. Pure |
+| `js/search.js` | Transaction search: which entries match a query (notes, category names, exact amounts), newest first. Pure |
 | `tests/logic.test.mjs` | Step 1 logic tests (money, categories, totals, storage, backups) |
 | `tests/crypto.test.mjs` | Step 2 tests: what reaches disk, KDF parameters, lock/unlock, re-keying, restore |
 | `tests/insights.test.mjs` | Step 3 tests: the facts, the prompt, the number guard, the bridge, the charts |
 | `tests/sync.test.mjs` | Step 4 tests: the queue, conflicts, two devices, offline, keys |
 | `tests/sql.test.mjs` | Step 4: the SQL and its policies, against real PostgreSQL (optional dependency) |
 | `tests/loans.test.mjs` | Loan maths: charge-first cost shares, what is left, due and overdue |
+| `tests/search.test.mjs` | Search: case and accents, category names, every word must match, exact amounts, order |
 
-`money.js`, `backup.js` and `loans.js` are small pure modules added beside the planned structure so `app.js` stays UI-only and the logic is testable in Node.
+`money.js`, `backup.js`, `loans.js` and `search.js` are small pure modules added beside the planned structure so `app.js` stays UI-only and the logic is testable in Node.
 
 ## Data
 
@@ -107,6 +109,15 @@ is the same either way:
   loans with what is left, the due date and the cost. Entries logged before this (no `loan` /
   `loanId`) count as income and spending, as they always did.
 - **Migrations:** bump `SCHEMA_VERSION` in `store.js` and add `MIGRATIONS[n]`. Data from a *newer* app is refused, not overwritten. Unreadable data is set aside under `self.data.corrupt`, never deleted.
+
+## Search
+
+The box at the top of the **Month** screen searches every month. It matches notes and category
+names, ignoring case and accents, and amounts typed with or without separators (`30000`, `30,000`)
+match that amount exactly. Every word must match, so `gas town` narrows to Gas entries noted "town".
+Results are grouped by month and day, newest first, with the usual edit and delete buttons and the
+totals of every match (loans as above: only a repayment's cost counts as spending). Clearing the box
+returns to the month you were on. The query is held in memory only and is cleared when the app locks.
 
 ## Encryption
 
@@ -434,7 +445,7 @@ Merge (by UUID, newer edit wins) or Replace.
 node --test tests/*.test.mjs
 ```
 
-196 tests, no dependencies. The Step 2 file checks the security properties themselves, not just
+208 tests, no dependencies. The Step 2 file checks the security properties themselves, not just
 that the code runs: that nothing readable reaches storage, that the key is non-extractable, that
 the parameters actually used are the advertised ones (it re-derives the key independently and
 opens the vault with it), and that no failure path can lose data.
