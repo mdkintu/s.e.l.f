@@ -129,12 +129,11 @@ Design: `docs/superpowers/specs/2026-12-10-loan-tracking-design.md`
 - **Last Deploy:** 2026-12-12, commit `9bc7bc8` (transaction search, `.htaccess` cache rule). Every live JS file matches the repo; `Cache-Control: no-cache` on the page, `js/` and `vendor/`, and unchanged files answer 304 (0 bytes).
 - **Previous:** 2026-12-11, commit `2818b57` (loan tracking, moved sub-category fix, delete-by-date dialog, worker CSP headers)
 - **Changed since then, upload next:** nothing
-- **Server tidy-up:** delete any stray `.htaccess` inside `js/` (one went there by mistake on 2026-12-12); a copy there would keep old worker rules if the main one changes
 - **Deploy tips:**
   - Upload a new module (e.g. `js/loans.js`) before the files that import it, and `js/app.js` last.
   - The FTP client can skip a file that already exists (`js/schema.js` was skipped once). Choose overwrite and compare sizes.
   - The cache rule is live (2026-12-12), so a normal reload picks up a deploy. A device last loaded before then may need one hard refresh (Ctrl+Shift+R; on phones clear cached files only, never site data).
-  - Check it: `curl -sI https://self.tergym.com/ | grep -i cache-control` should print `no-cache` (check `/`, not just `js/`: a `.htaccess` in the wrong folder only covers that folder).
+  - Check it: `curl -sI https://self.tergym.com/ | grep -i cache-control` should print `no-cache` (check `/`, not just `js/`: a `.htaccess` in the wrong folder only covers that folder; one in `js/` would also keep old worker rules if the main one changes).
 
 ## Quick Commands
 
