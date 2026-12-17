@@ -226,23 +226,23 @@ test('totals are correct after adding, editing and deleting (savings shown apart
     const month = store.getTransactions().filter((t) => !t.deleted && t.date.startsWith('2026-09'));
     return schema.summarize(month, store.getCategories());
   };
-  assert.deepEqual(summary(), { income: 0, spending: 0, savings: 0, borrowed: 0, repaid: 0, net: 0, count: 0 });
+  assert.deepEqual(summary(), { income: 0, spending: 0, savings: 0, borrowed: 0, repaid: 0, loanCost: 0, net: 0, count: 0 });
 
   const salary = add('Employment Income', 'Salary / Wages', 2_000_000);
   const food = add('Food', 'Groceries', 150_000);
   const rent = add('Housing & Technology', 'Data', 50_000);
   const saved = add('Savings & Investments', 'Savings Accounts', 300_000);
-  assert.deepEqual(summary(), { income: 2_000_000, spending: 200_000, savings: 300_000, borrowed: 0, repaid: 0, net: 1_500_000, count: 4 });
+  assert.deepEqual(summary(), { income: 2_000_000, spending: 200_000, savings: 300_000, borrowed: 0, repaid: 0, loanCost: 0, net: 1_500_000, count: 4 });
 
   store.updateTransaction(food.id, { amount: 175_000 });
-  assert.deepEqual(summary(), { income: 2_000_000, spending: 225_000, savings: 300_000, borrowed: 0, repaid: 0, net: 1_475_000, count: 4 });
+  assert.deepEqual(summary(), { income: 2_000_000, spending: 225_000, savings: 300_000, borrowed: 0, repaid: 0, loanCost: 0, net: 1_475_000, count: 4 });
 
   store.updateTransaction(saved.id, { categoryId: mainOf('Food').id, subCategoryId: subOf('Food', 'Dining Out').id });
-  assert.deepEqual(summary(), { income: 2_000_000, spending: 525_000, savings: 0, borrowed: 0, repaid: 0, net: 1_475_000, count: 4 },
+  assert.deepEqual(summary(), { income: 2_000_000, spending: 525_000, savings: 0, borrowed: 0, repaid: 0, loanCost: 0, net: 1_475_000, count: 4 },
     're-categorising moves the amount between spending and savings');
 
   store.deleteTransaction(rent.id);
-  assert.deepEqual(summary(), { income: 2_000_000, spending: 475_000, savings: 0, borrowed: 0, repaid: 0, net: 1_525_000, count: 3 });
+  assert.deepEqual(summary(), { income: 2_000_000, spending: 475_000, savings: 0, borrowed: 0, repaid: 0, loanCost: 0, net: 1_525_000, count: 3 });
   store.restoreTransaction(rent.id);
   assert.equal(summary().spending, 525_000);
 
@@ -440,9 +440,19 @@ test('loans: borrowed money is not income; only the charge is spending, paid fir
   repayLoan(loan, 275_000, { date: '2026-10-08' });
 
   assert.deepEqual(totalsFor('2026-09'),
-    { income: 1_000_000, spending: 50_000, savings: 0, borrowed: 500_000, repaid: 225_000, net: 1_225_000, count: 3 });
+    { income: 1_000_000, spending: 50_000, savings: 0, borrowed: 500_000, repaid: 225_000, loanCost: 50_000, net: 1_225_000, count: 3 });
   assert.deepEqual(totalsFor('2026-10'),
-    { income: 0, spending: 0, savings: 0, borrowed: 0, repaid: 275_000, net: -275_000, count: 1 });
+    { income: 0, spending: 0, savings: 0, borrowed: 0, repaid: 275_000, loanCost: 0, net: -275_000, count: 1 });
+});
+
+test('loans: a payment smaller than the charge is all cost, and loanCost shows it was paid', () => {
+  fresh();
+  const loan = takeLoan(345_800, 376_922);
+  repayLoan(loan, 28_287);
+  // The whole payment is the lender's charge: an expense, not borrowed money paid back.
+  assert.deepEqual(totalsFor('2026-09'),
+    { income: 0, spending: 28_287, savings: 0, borrowed: 345_800, repaid: 0, loanCost: 28_287, net: 317_513, count: 2 });
+  assert.equal(loans.buildLoans(store.getTransactions()).byId.get(loan.id).left, 348_635);
 });
 
 test('loans: old entries without loan details count as before (income, and spending)', () => {
@@ -452,7 +462,7 @@ test('loans: old entries without loan details count as before (income, and spend
   assert.equal('loan' in old, false, 'no loan field unless one was given');
   assert.equal('loanId' in paid, false);
   assert.deepEqual(totalsFor('2026-09'),
-    { income: 300_000, spending: 320_000, savings: 0, borrowed: 0, repaid: 0, net: -20_000, count: 2 });
+    { income: 300_000, spending: 320_000, savings: 0, borrowed: 0, repaid: 0, loanCost: 0, net: -20_000, count: 2 });
   const upgraded = store.updateTransaction(old.id, { loan: { payable: 320_000, dueDate: '2026-10-15' } });
   assert.deepEqual(upgraded.loan, { payable: 320_000, dueDate: '2026-10-15' }, 'editing an old entry can make it a tracked loan');
   assert.equal(totalsFor('2026-09').borrowed, 300_000);

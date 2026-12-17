@@ -268,14 +268,18 @@ export function bucketOf(cats, tx) {
  * `loans` is buildLoans() over ALL transactions: a repayment's share of its loan's cost is
  * spending, the rest only pays back what was borrowed (see loans.js).
  *   net = income + borrowed − spending − savings − repaid   (cash left after everything)
+ * `loanCost` is the cost share of the repayments, already counted in `spending`: it is there to
+ * show the whole amount paid to lenders (repaid + loanCost), so a payment that is all cost
+ * doesn't look as if it went nowhere. It is not part of `net`.
  */
 export function summarize(transactions, cats, loans = null) {
-  const totals = { income: 0, spending: 0, savings: 0, borrowed: 0, repaid: 0, net: 0, count: 0 };
+  const totals = { income: 0, spending: 0, savings: 0, borrowed: 0, repaid: 0, loanCost: 0, net: 0, count: 0 };
   for (const t of transactions) {
     const bucket = bucketOf(cats, t);
     if (bucket === 'repaid') {
       const cost = loans?.costShareOf(t.id) ?? 0;
       totals.spending += cost;
+      totals.loanCost += cost;
       totals.repaid += t.amount - cost;
     } else {
       totals[bucket] += t.amount;

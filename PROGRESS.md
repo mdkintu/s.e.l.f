@@ -1,6 +1,6 @@
 # S.E.L.F System State Summary
 
-**Last Updated:** 2026-12-12 (transaction search and the cache rule deployed; schema version 3)
+**Last Updated:** 2026-12-17 (loan repayments shown in full on the Month screen, not yet deployed; schema version 3)
 
 ## Tech Stack
 - **Language:** Vanilla JavaScript, ES modules, no build step
@@ -24,7 +24,8 @@
 ✅ Log a loan under Income → Other Income → Loans with **amount payable** and **due date** (defaults to one month later)  
 ✅ Repay it from Expense → Debt Payments ("Which loan?") or the **Record repayment** button  
 ✅ Borrowed money is not income; repaying it is not spending; only the cost (payable − received) is spending, charge first  
-✅ Month screen: **Open loans** card (left, due/overdue, cost) and a Borrowed · Repaid row  
+✅ Month screen: **Open loans** card (left, paid so far, due/overdue, cost) and a Borrowed · Repaid row  
+✅ **Repaid** is everything paid to lenders that month, with a line for the part that was the loan's cost (already in Expenses). Before 2026-12-17 it showed only the borrowed money paid back, so a payment that was all cost showed as Repaid 0 (`summarize()` → `loanCost`)  
 ✅ A loan with repayments can't be deleted; payable can't drop below what's paid; overpayment refused  
 ✅ Old Loans/Debt entries (before this) still count as income/spending; edit one to make it a tracked loan  
 Design: `docs/superpowers/specs/2026-12-10-loan-tracking-design.md`
@@ -75,7 +76,7 @@ Design: `docs/superpowers/specs/2026-12-10-loan-tracking-design.md`
 | `js/ai-worker.js` | On-device AI model, with its own network guard |
 | `index.html` | Page structure, CSP meta tag, Tailwind styles (172 lines) |
 | `.htaccess`, `_headers`, `vercel.json` | Per-worker CSP headers (Namecheap/LiteSpeed, Netlify, Vercel); `tests/headers.test.mjs` keeps them identical. `.htaccess` also sends `Cache-Control: no-cache` for html/js/mjs/wasm |
-| `tests/*.test.mjs` | 208 Node tests, all passing: logic, crypto, insights, sync, SQL, loans, search, headers |
+| `tests/*.test.mjs` | 209 Node tests, all passing: logic, crypto, insights, sync, SQL, loans, search, headers |
 
 ## Recent Changes (2026-09-21 to 22)
 
@@ -128,7 +129,7 @@ Design: `docs/superpowers/specs/2026-12-10-loan-tracking-design.md`
 - **Check headers after upload:** `curl -sI https://self.tergym.com/js/sync-worker.js | grep -i content-security-policy` (on since 2026-12-11)
 - **Last Deploy:** 2026-12-12, commit `9bc7bc8` (transaction search, `.htaccess` cache rule). Every live JS file matches the repo; `Cache-Control: no-cache` on the page, `js/` and `vendor/`, and unchanged files answer 304 (0 bytes).
 - **Previous:** 2026-12-11, commit `2818b57` (loan tracking, moved sub-category fix, delete-by-date dialog, worker CSP headers)
-- **Changed since then, upload next:** nothing
+- **Changed since then, upload next:** `js/schema.js`, then `js/app.js` (Repaid shows the whole payment; loan card shows what's paid)
 - **Deploy tips:**
   - Upload a new module (e.g. `js/loans.js`) before the files that import it, and `js/app.js` last.
   - The FTP client can skip a file that already exists (`js/schema.js` was skipped once). Choose overwrite and compare sizes.

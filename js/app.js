@@ -631,7 +631,7 @@ function openLoansHtml(book) {
           <li class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 py-3 first:pt-0 last:pb-0">
             <div class="min-w-0 flex-1">
               <p class="break-words font-medium">${loanTitle(l)}</p>
-              <p class="text-sm"><strong class="tabular-nums">${amountHtml(l.left)}</strong> <span class="muted">of ${amountHtml(l.payable)} left</span></p>
+              <p class="text-sm"><strong class="tabular-nums">${amountHtml(l.left)}</strong> <span class="muted">of ${amountHtml(l.payable)} left${l.paid ? html` · ${amountHtml(l.paid)} paid` : ''}</span></p>
               <p class="text-sm ${l.status === 'overdue' ? 'font-medium text-rose-700 dark:text-rose-300' : 'muted'}">Due ${fmtShortDate.format(dateFromStr(l.dueDate))} · ${dueText(l.days)}</p>
               <p class="text-sm muted">Cost ${amountHtml(l.cost)} (${fmtPct.format(l.cost / l.received)})</p>
             </div>
@@ -717,13 +717,14 @@ function monthHtml() {
         ${tileHtml('Expenses', totals.spending, { note: 'excl. savings' })}
         ${tileHtml('Savings & investments', totals.savings)}
         ${tileHtml('Net balance', totals.net)}
-        ${totals.borrowed || totals.repaid ? html`
+        ${totals.borrowed || totals.repaid || totals.loanCost ? html`
         <div class="card col-span-2">
           <dt class="text-sm font-medium muted">Loans <span class="font-normal">not income or expenses; only their cost is an expense</span></dt>
           <dd class="mt-1 flex flex-wrap gap-x-6 gap-y-1 text-lg font-semibold tabular-nums">
             <span><span class="text-sm font-normal muted">Borrowed</span> ${amountHtml(totals.borrowed)}</span>
-            <span><span class="text-sm font-normal muted">Repaid</span> ${amountHtml(totals.repaid)}</span>
+            <span><span class="text-sm font-normal muted">Repaid</span> ${amountHtml(totals.repaid + totals.loanCost)}</span>
           </dd>
+          ${totals.loanCost ? html`<dd class="mt-1 text-sm muted">${amountHtml(totals.loanCost)} of it was the loan's cost, so it's counted in Expenses</dd>` : ''}
         </div>` : ''}
       </dl>
 
@@ -807,7 +808,7 @@ function searchHtml() {
     ['Expenses', totals.spending, 'excl. savings'],
     ['Savings & investments', totals.savings],
     ['Borrowed', totals.borrowed],
-    ['Repaid', totals.repaid],
+    ['Repaid', totals.repaid + totals.loanCost, totals.loanCost ? 'incl. cost' : ''],
   ].filter(([, minor]) => minor);
 
   return html`
