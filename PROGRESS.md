@@ -1,6 +1,6 @@
 # S.E.L.F System State Summary
 
-**Last Updated:** 2026-12-17 (loan repayments shown in full on the Month screen, not yet deployed; schema version 3)
+**Last Updated:** 2026-12-17 (loan repayments shown in full on the Month screen, deployed; schema version 3)
 
 ## Tech Stack
 - **Language:** Vanilla JavaScript, ES modules, no build step
@@ -127,9 +127,9 @@ Design: `docs/superpowers/specs/2026-12-10-loan-tracking-design.md`
 
 - **Current:** `self.tergym.com` (Namecheap via FTP, served by LiteSpeed). Upload `index.html`, `.htaccess` (hidden file, goes in the main folder next to `index.html`, not in `js/`), `js/`, `vendor/`, `supabase/`.
 - **Check headers after upload:** `curl -sI https://self.tergym.com/js/sync-worker.js | grep -i content-security-policy` (on since 2026-12-11)
-- **Last Deploy:** 2026-12-12, commit `9bc7bc8` (transaction search, `.htaccess` cache rule). Every live JS file matches the repo; `Cache-Control: no-cache` on the page, `js/` and `vendor/`, and unchanged files answer 304 (0 bytes).
-- **Previous:** 2026-12-11, commit `2818b57` (loan tracking, moved sub-category fix, delete-by-date dialog, worker CSP headers)
-- **Changed since then, upload next:** `js/schema.js`, then `js/app.js` (Repaid shows the whole payment; loan card shows what's paid)
+- **Last Deploy:** 2026-12-17, commit `35d34f3` (`js/schema.js`, `js/app.js`: Repaid shows the whole payment; loan card shows what's paid). Every live JS file and `index.html` match the repo; `Cache-Control: no-cache` on the page.
+- **Previous:** 2026-12-12, commit `9bc7bc8` (transaction search, `.htaccess` cache rule)
+- **Changed since then, upload next:** nothing
 - **Deploy tips:**
   - Upload a new module (e.g. `js/loans.js`) before the files that import it, and `js/app.js` last.
   - The FTP client can skip a file that already exists (`js/schema.js` was skipped once). Choose overwrite and compare sizes.
