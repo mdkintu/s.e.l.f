@@ -1,6 +1,6 @@
 # S.E.L.F System State Summary
 
-**Last Updated:** 2026-12-17 (loan repayments shown in full on the Month screen, deployed; schema version 3)
+**Last Updated:** 2026-12-24 (currency exchange and cash in another currency, built on branch `currency-exchange`, not deployed yet; schema version 4)
 
 ## Tech Stack
 - **Language:** Vanilla JavaScript, ES modules, no build step
@@ -29,6 +29,17 @@
 ✅ A loan with repayments can't be deleted; payable can't drop below what's paid; overpayment refused  
 ✅ Old Loans/Debt entries (before this) still count as income/spending; edit one to make it a tracked loan  
 Design: `docs/superpowers/specs/2026-12-10-loan-tracking-design.md`
+
+### Currency exchange (standard accounting treatment)
+✅ UGX stays the main currency. Record changing money with Expense → Other Expenses → **Currency exchange** ("You gave" USh, "You got" e.g. RF 100,000; the rate "1 RWF = USh 3.5" is shown, never stored) or the **Record exchange** button  
+✅ An exchange is not income or spending (`bucketOf()` → `'exchanged'`, not in `net`)  
+✅ Once you hold francs, an expense can be entered in RWF (switch beside Amount; UGX is the default every time). It counts in USh at what those francs cost, oldest exchange first, exact to the shilling (`js/fx.js` `buildCash()` → `inMain()`)  
+✅ Month screen: **Cash in other currencies** card (left, what it cost, each open exchange, spent so far), an Exchanged line under the tiles, RWF rows tagged "≈ USh … at what your RWF cost"  
+✅ Leftover francs stay for next time and are spent first at their old rate  
+✅ Refused: spending more francs than you have; foreign income, savings, loan repayments or amounts ≤ 0; deleting or shrinking an exchange below what's been spent from it; changing the main currency while foreign entries exist  
+✅ Search matches a currency code ("rwf") and amounts as entered; Insights and every total are in USh; CSV has `currency`, `amount in UGX` and `got` columns; JSON backups, import and sync keep foreign entries  
+Not built: changing francs back to UGX, RWF income or loans, live exchange rates  
+Design: `docs/superpowers/specs/2026-12-22-currency-exchange-design.md`
 
 ### Categories & Organization
 ✅ Hierarchical categories (main + subcategories with emoji, color)  
@@ -62,21 +73,22 @@ Design: `docs/superpowers/specs/2026-12-10-loan-tracking-design.md`
 
 | File | Purpose |
 |------|---------|
-| `js/app.js` | UI, event handlers, forms, dialogs (2430 lines) |
-| `js/store.js` | Data persistence, validation, backup import/export (1068 lines) |
-| `js/schema.js` | Category tree, move/add/remove categories (417 lines) |
+| `js/app.js` | UI, event handlers, forms, dialogs (2936 lines) |
+| `js/store.js` | Data persistence, validation, backup import/export (1294 lines) |
+| `js/schema.js` | Category tree, move/add/remove categories (484 lines) |
 | `js/money.js` | Amount parsing, formatting, currency handling (189 lines) |
-| `js/insights.js` | Analytics, trends, unusual detection, AI prompt (776 lines) |
+| `js/insights.js` | Analytics, trends, unusual detection, AI prompt (790 lines) |
 | `js/charts.js` | SVG chart rendering (130 lines) |
 | `js/crypto.js` | Key derivation, sealing/unsealing the vault (270 lines) |
-| `js/backup.js` | CSV builder + file download helper (55 lines) |
+| `js/backup.js` | CSV builder + file download helper (67 lines) |
 | `js/loans.js` | Loan maths: left, due/overdue, cost, charge-first cost shares (pure) |
 | `js/search.js` | Which transactions match a search query, newest first (pure) |
+| `js/fx.js` | Cash in other currencies: what's left, what it cost, each foreign expense's value in the main currency, oldest exchange first (pure, BigInt rounding) |
 | `js/sync.js`, `js/sync-worker.js`, `js/sync-config.js` | Supabase sync (config points at a real project) |
 | `js/ai-worker.js` | On-device AI model, with its own network guard |
-| `index.html` | Page structure, CSP meta tag, Tailwind styles (172 lines) |
+| `index.html` | Page structure, CSP meta tag, Tailwind styles (176 lines) |
 | `.htaccess`, `_headers`, `vercel.json` | Per-worker CSP headers (Namecheap/LiteSpeed, Netlify, Vercel); `tests/headers.test.mjs` keeps them identical. `.htaccess` also sends `Cache-Control: no-cache` for html/js/mjs/wasm |
-| `tests/*.test.mjs` | 209 Node tests, all passing: logic, crypto, insights, sync, SQL, loans, search, headers |
+| `tests/*.test.mjs` | 237 Node tests, all passing: logic, crypto, insights, sync, SQL, loans, search, fx, headers |
 
 ## Recent Changes (2026-09-21 to 22)
 
@@ -110,7 +122,7 @@ Design: `docs/superpowers/specs/2026-12-10-loan-tracking-design.md`
 
 ### Low Priority (Nice-to-Have)
 7. Cloud sync: code, unit tests and SQL tests exist; still needs an end-to-end test against the live Supabase project
-8. Multiple currencies in one ledger
+8. ~~Multiple currencies in one ledger~~ Built 2026-12-24 as currency exchange (see above). Still open: changing leftover francs back to UGX
 9. Tax report generation
 10. Investment tracking (buy/sell/dividend)
 
@@ -121,6 +133,8 @@ Design: `docs/superpowers/specs/2026-12-10-loan-tracking-design.md`
 | Excel import incomplete (21 months) | ⏳ In progress | Only use September verified |
 | No recurring transactions | ⏳ TODO | Add each by hand |
 | A device still running the old app drops loan details if it edits a loan entry | Deployed 2026-12-11 | Hard-refresh every device; check Loans shows "Amount payable" |
+| A device still running the old app shows a currency exchange as an ordinary expense (e.g. USh 350,000) and drops the RWF details if it edits one; its RWF expenses aren't loaded there | After the next deploy | Hard-refresh every device; check Add shows a "You got" box for Other Expenses → Currency exchange |
+| An old-app device that pushes its category tree (after a category edit there) drops the Currency exchange flag, or the sub-category itself if that device never had it. Exchanges already recorded still count right (they are known by their "got" amount); recording or editing one is then refused | After the next deploy | Update every device before editing categories on it. Only the 3→4 upgrade adds the sub-category back on its own; otherwise Settings → reset categories |
 | `sync.test.mjs` "the server only ever receives ciphertext" timed out once under full-suite load | Flaky (timing) | Rerun |
 
 ## Deployment
@@ -129,7 +143,8 @@ Design: `docs/superpowers/specs/2026-12-10-loan-tracking-design.md`
 - **Check headers after upload:** `curl -sI https://self.tergym.com/js/sync-worker.js | grep -i content-security-policy` (on since 2026-12-11)
 - **Last Deploy:** 2026-12-17, commit `35d34f3` (`js/schema.js`, `js/app.js`: Repaid shows the whole payment; loan card shows what's paid). Every live JS file and `index.html` match the repo; `Cache-Control: no-cache` on the page.
 - **Previous:** 2026-12-12, commit `9bc7bc8` (transaction search, `.htaccess` cache rule)
-- **Changed since then, upload next:** nothing
+- **Changed since then, upload next** (branch `currency-exchange`, in this order): `js/fx.js` (new), `js/schema.js`, `js/store.js`, `js/insights.js`, `js/search.js`, `js/backup.js`, `index.html`, then `js/app.js` last
+- **Before that deploy:** on the live site, Settings → Currency. If it says RWF, change it back to UGX with "Relabel only" (lossless: both have no decimals)
 - **Deploy tips:**
   - Upload a new module (e.g. `js/loans.js`) before the files that import it, and `js/app.js` last.
   - The FTP client can skip a file that already exists (`js/schema.js` was skipped once). Choose overwrite and compare sizes.
