@@ -1,6 +1,6 @@
 # S.E.L.F System State Summary
 
-**Last Updated:** 2026-12-24 (currency exchange and cash in another currency, built on branch `currency-exchange`, not deployed yet; schema version 4)
+**Last Updated:** 2026-12-25 (currency exchange and cash in another currency, deployed; schema version 4)
 
 ## Tech Stack
 - **Language:** Vanilla JavaScript, ES modules, no build step
@@ -133,17 +133,17 @@ Design: `docs/superpowers/specs/2026-12-22-currency-exchange-design.md`
 | Excel import incomplete (21 months) | ⏳ In progress | Only use September verified |
 | No recurring transactions | ⏳ TODO | Add each by hand |
 | A device still running the old app drops loan details if it edits a loan entry | Deployed 2026-12-11 | Hard-refresh every device; check Loans shows "Amount payable" |
-| A device still running the old app shows a currency exchange as an ordinary expense (e.g. USh 350,000) and drops the RWF details if it edits one; its RWF expenses aren't loaded there | After the next deploy | Hard-refresh every device; check Add shows a "You got" box for Other Expenses → Currency exchange |
-| An old-app device that pushes its category tree (after a category edit there) drops the Currency exchange flag, or the sub-category itself if that device never had it. Exchanges already recorded still count right (they are known by their "got" amount); recording or editing one is then refused | After the next deploy | Update every device before editing categories on it. Only the 3→4 upgrade adds the sub-category back on its own; otherwise Settings → reset categories |
+| A device still running the old app shows a currency exchange as an ordinary expense (e.g. USh 350,000) and drops the RWF details if it edits one; its RWF expenses aren't loaded there | Deployed 2026-12-25 | Hard-refresh every device; check Add shows a "You got" box for Other Expenses → Currency exchange |
+| An old-app device that pushes its category tree (after a category edit there) drops the Currency exchange flag, or the sub-category itself if that device never had it. Exchanges already recorded still count right (they are known by their "got" amount); recording or editing one is then refused | Deployed 2026-12-25 | Update every device before editing categories on it. Only the 3→4 upgrade adds the sub-category back on its own; otherwise Settings → reset categories |
 
 ## Deployment
 
 - **Current:** `self.tergym.com` (Namecheap via FTP, served by LiteSpeed). Upload `index.html`, `.htaccess` (hidden file, goes in the main folder next to `index.html`, not in `js/`), `js/`, `vendor/`, `supabase/`.
 - **Check headers after upload:** `curl -sI https://self.tergym.com/js/sync-worker.js | grep -i content-security-policy` (on since 2026-12-11)
-- **Last Deploy:** 2026-12-17, commit `35d34f3` (`js/schema.js`, `js/app.js`: Repaid shows the whole payment; loan card shows what's paid). Every live JS file and `index.html` match the repo; `Cache-Control: no-cache` on the page.
-- **Previous:** 2026-12-12, commit `9bc7bc8` (transaction search, `.htaccess` cache rule)
-- **Changed since then, upload next** (branch `currency-exchange`, in this order): `js/fx.js` (new), `js/schema.js`, `js/store.js`, `js/insights.js`, `js/search.js`, `js/backup.js`, `index.html`, then `js/app.js` last
-- **Before that deploy:** on the live site, Settings → Currency. If it says RWF, change it back to UGX with "Relabel only" (lossless: both have no decimals)
+- **Last Deploy:** 2026-12-25, commit `f6f93df` (currency exchange: new `js/fx.js`; `js/schema.js`, `js/store.js`, `js/insights.js`, `js/search.js`, `js/backup.js`, `index.html`, `js/app.js`). Every live JS file and `index.html` match the repo (checked byte for byte); `Cache-Control: no-cache` on the page; worker CSP header on.
+- **Previous:** 2026-12-17, commit `35d34f3` (Repaid shows the whole payment; loan card shows what's paid)
+- **Changed since then, upload next:** nothing (later commits touch only tests and docs)
+- **Once, after the 2026-12-25 deploy:** Settings → Currency. If it says RWF, change it back to UGX with "Relabel only" (lossless: both have no decimals) before recording an exchange
 - **Deploy tips:**
   - Upload a new module (e.g. `js/loans.js`) before the files that import it, and `js/app.js` last.
   - The FTP client can skip a file that already exists (`js/schema.js` was skipped once). Choose overwrite and compare sizes.
