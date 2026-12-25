@@ -4,10 +4,12 @@
 // A word matches a transaction when it appears in the note or the main / sub-category name,
 // ignoring case and accents, or when it reads as an amount that equals the transaction's
 // amount exactly (ignoring the sign, so a refund is found by its size). Numbers still match
-// note text too: "2024" finds "invoice 2024-17".
+// note text too: "2024" finds "invoice 2024-17". Amounts are read in each entry's own currency.
+// An entry in another currency is also found by that currency's code ("rwf"), and so is an
+// exchange that bought it, which is found by what it got as well as what it gave.
 
 import { labelFor } from './schema.js';
-import { parseAmount } from './money.js';
+import { parseAmount, decimalsFor } from './money.js';
 
 /** Lower case, accents dropped: "Café" → "cafe". */
 const fold = (s) => String(s).normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
@@ -17,15 +19,27 @@ export const searchWords = (query) => fold(query ?? '').split(/\s+/).filter(Bool
 
 /**
  * Live transactions matching every word of `query`, newest first (date, then entry time).
- * `decimals` is the currency's decimal places, for reading amounts ("12.50" → 1250 in USD).
+ * `decimals` is the main currency's decimal places, for reading amounts ("12.50" → 1250 in USD);
+ * `main` is its code, so entries in other currencies are read with their own decimal places.
  */
-export function searchTransactions(transactions, cats, query, decimals) {
+export function searchTransactions(transactions, cats, query, decimals, main = null) {
   const words = searchWords(query);
   if (!words.length) return [];
-  const amounts = words.map((w) => {
-    const read = parseAmount(w, decimals);
-    return 'minor' in read ? Math.abs(read.minor) : null;
-  });
+  const readAs = new Map(); // decimal places → each word read as an amount (or null)
+  const amountsIn = (places) => {
+    if (!readAs.has(places)) {
+      readAs.set(places, words.map((w) => {
+        const read = parseAmount(w, places);
+        return 'minor' in read ? Math.abs(read.minor) : null;
+      }));
+    }
+    return readAs.get(places);
+  };
+  const placesOf = (code) => (main == null || code === main ? decimals : decimalsFor(code));
+  const otherCode = (t) => {
+    const code = t.exchange?.currency ?? t.currency;
+    return main != null && code !== main ? fold(code) : '';
+  };
 
   const textOf = new Map(); // one label lookup per category pair, not per transaction
   const haystack = (t) => {
@@ -34,7 +48,7 @@ export function searchTransactions(transactions, cats, query, decimals) {
       const label = labelFor(cats, t.categoryId, t.subCategoryId);
       textOf.set(key, fold([label.main, label.sub].filter(Boolean).join(' ')));
     }
-    return `${fold(t.note ?? '')} ${textOf.get(key)}`;
+    return `${fold(t.note ?? '')} ${textOf.get(key)} ${otherCode(t)}`;
   };
 
   return transactions
@@ -42,7 +56,9 @@ export function searchTransactions(transactions, cats, query, decimals) {
       if (t.deleted) return false;
       const text = haystack(t);
       const size = Math.abs(t.amount);
-      return words.every((w, i) => text.includes(w) || amounts[i] === size);
+      const amounts = amountsIn(placesOf(t.currency));
+      const got = t.exchange ? amountsIn(placesOf(t.exchange.currency)) : null;
+      return words.every((w, i) => text.includes(w) || amounts[i] === size || (got !== null && got[i] === t.exchange.amount));
     })
     .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt));
 }

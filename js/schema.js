@@ -5,14 +5,17 @@
 //
 // Shape of the tree (a flat list of main categories, each with its sub-categories):
 //   main: { id, type: 'income'|'expense', name, emoji, color, enabled, custom, isSavings, repaysLoans, subs: [] }
-//   sub : { id, name, emoji, color, enabled, custom, requiresNote, isLoan }
+//   sub : { id, name, emoji, color, enabled, custom, requiresNote, isLoan, isExchange }
 // Flags carry rules that would otherwise be hardcoded by name:
 //   requiresNote — choosing this sub-category makes the note mandatory ("Other (Specify)")
 //   isSavings    — reported separately from spending in the totals ("Savings & Investments")
 //   isLoan       — income here can record a loan taken: amount payable and due date ("Loans")
 //   repaysLoans  — spending here can pay back a tracked loan ("Debt Payments")
+//   isExchange   — spending here buys another currency: what was given and what was got
+//                  ("Currency exchange"); see fx.js
 
 import { isLoanEntry, isRepayment } from './loans.js';
+import { isExchange } from './fx.js';
 
 export class SchemaError extends Error {}
 
@@ -30,9 +33,13 @@ export function newId() {
 /* The default tree                                                    */
 /* ------------------------------------------------------------------ */
 
-// A sub-category is a plain string, or { name, requiresNote | isLoan } when it needs a flag.
+// A sub-category is a plain string, or { name, emoji?, requiresNote | isLoan | isExchange } when it
+// needs a flag.
 const OTHER = { name: 'Other (Specify)', requiresNote: true };
 const LOANS = { name: 'Loans', isLoan: true };
+/** Built in from schema 4 on; the store's migration adds it to older trees. */
+export const EXCHANGE_SUB = { name: 'Currency exchange', emoji: '💱', isExchange: true };
+export const EXCHANGE_SUB_ID = 'exp.other.currency-exchange';
 
 const DEFAULT_TREE = [
   // INCOME
@@ -58,7 +65,7 @@ const DEFAULT_TREE = [
   { key: 'debt', type: 'expense', name: 'Debt Payments', emoji: '💳', color: '#64748b', repaysLoans: true,
     subs: ['Credit Card Payments', 'Personal Loans', 'Student Loans'] },
   { key: 'other', type: 'expense', name: 'Other Expenses', emoji: '🧾', color: '#78716c',
-    subs: [OTHER, 'Taxes', 'Church', 'Fees'] },
+    subs: [OTHER, 'Taxes', 'Church', 'Fees', EXCHANGE_SUB] },
 ];
 
 const slug = (s) => s.toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
@@ -79,8 +86,9 @@ export function defaultCategories() {
       repaysLoans: m.repaysLoans === true,
       subs: m.subs.map((s) => {
         const sub = typeof s === 'string' ? { name: s } : s;
-        return { id: `${id}.${slug(sub.name)}`, name: sub.name, emoji: '', color: '', enabled: true,
-          custom: false, requiresNote: sub.requiresNote === true, isLoan: sub.isLoan === true };
+        return { id: `${id}.${slug(sub.name)}`, name: sub.name, emoji: sub.emoji ?? '', color: '', enabled: true,
+          custom: false, requiresNote: sub.requiresNote === true, isLoan: sub.isLoan === true,
+          isExchange: sub.isExchange === true };
       }),
     };
   });
@@ -155,6 +163,7 @@ export function sanitizeCategories(raw) {
           custom: s.custom === true,
           requiresNote: s.requiresNote === true,
           isLoan: m.type === 'income' && s.isLoan === true,
+          isExchange: m.type === 'expense' && s.isExchange === true,
         };
       }),
     };
@@ -219,6 +228,9 @@ export const isLoanCategory = (cats, mainId, subId) => findSub(cats, mainId, sub
 /** True when spending in this main category can pay back a tracked loan ("Debt Payments"). */
 export const repaysLoans = (cats, mainId) => findMain(cats, mainId)?.repaysLoans === true;
 
+/** True when spending in this sub-category buys another currency ("Other Expenses › Currency exchange"). */
+export const isExchangeCategory = (cats, mainId, subId) => findSub(cats, mainId, subId)?.isExchange === true;
+
 /**
  * A transaction names its main category AND its sub-category, and the tree is the authority on
  * which main a sub belongs to. When a sub has moved (moveSubcategoryToParent here, or a tree that
@@ -254,11 +266,13 @@ export function usedCategoryIds(transactions) {
 /* ------------------------------------------------------------------ */
 
 /**
- * 'income' | 'savings' | 'spending' | 'borrowed' | 'repaid'. Savings is reported apart from
- * spending; a loan taken is 'borrowed' (not income) and a repayment of one is 'repaid'.
+ * 'income' | 'savings' | 'spending' | 'borrowed' | 'repaid' | 'exchanged'. Savings is reported apart
+ * from spending; a loan taken is 'borrowed' (not income) and a repayment of one is 'repaid'.
+ * Currency bought is 'exchanged': money moved between your own pockets, never spending.
  */
 export function bucketOf(cats, tx) {
   if (tx.type === 'income') return isLoanEntry(tx) ? 'borrowed' : 'income';
+  if (isExchange(tx)) return 'exchanged';
   if (isRepayment(tx)) return 'repaid';
   return findMain(cats, tx.categoryId)?.isSavings ? 'savings' : 'spending';
 }
@@ -271,9 +285,11 @@ export function bucketOf(cats, tx) {
  * `loanCost` is the cost share of the repayments, already counted in `spending`: it is there to
  * show the whole amount paid to lenders (repaid + loanCost), so a payment that is all cost
  * doesn't look as if it went nowhere. It is not part of `net`.
+ * `exchanged` is what was given for another currency: not part of `net` either, since the money is
+ * still yours. Pass foreign expenses already in the main currency (fx.js buildCash().inMain).
  */
 export function summarize(transactions, cats, loans = null) {
-  const totals = { income: 0, spending: 0, savings: 0, borrowed: 0, repaid: 0, loanCost: 0, net: 0, count: 0 };
+  const totals = { income: 0, spending: 0, savings: 0, borrowed: 0, repaid: 0, loanCost: 0, exchanged: 0, net: 0, count: 0 };
   for (const t of transactions) {
     const bucket = bucketOf(cats, t);
     if (bucket === 'repaid') {
@@ -327,7 +343,7 @@ export function addSub(cats, mainId, { name, emoji, color }) {
   const next = clone(cats);
   findMain(next, mainId).subs.push({
     id: `c.${newId()}`, name: clean, emoji: cleanEmoji(emoji), color: cleanColor(color),
-    enabled: true, custom: true, requiresNote: false, isLoan: false,
+    enabled: true, custom: true, requiresNote: false, isLoan: false, isExchange: false,
   });
   return next;
 }

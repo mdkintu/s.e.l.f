@@ -788,3 +788,17 @@ test('the new modules make no network calls of their own and touch no storage', 
     assert.equal(/localStorage|sessionStorage|indexedDB/.test(code(f)), false, `${f}: no storage (store.js is the only module that may)`);
   }
 });
+
+/* ---------------------------------------------------------------- other currencies */
+
+test('insights: an exchange is never spending, and a franc expense counts at what the francs cost', () => {
+  const list = [
+    tx('income', 1_000_000, 'Employment Income', 'Salary / Wages', '2026-09-01'),
+    tx('expense', 350_000, 'Other Expenses', 'Currency exchange', '2026-09-18', { exchange: { amount: 100_000, currency: 'RWF' } }),
+    tx('expense', 5_000, 'Food', 'Dining Out', '2026-09-20', { currency: 'RWF' }),
+  ];
+  const facts = ins.computeInsights({ transactions: list, categories: cats, month: SEP, currency: 'UGX' });
+  assert.equal(facts.totals.spending, 17_500);
+  assert.equal(facts.totals.exchanged, 350_000);
+  assert.deepEqual(facts.byMain.map((c) => [c.name, c.amount]), [['Food', 17_500]], 'Other Expenses is not where the money went');
+});

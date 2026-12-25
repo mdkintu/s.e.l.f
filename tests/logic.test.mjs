@@ -19,6 +19,7 @@ const schema = await import('../js/schema.js');
 const store = await import('../js/store.js');
 const { buildCsv } = await import('../js/backup.js');
 const loans = await import('../js/loans.js');
+const fx = await import('../js/fx.js');
 
 const fresh = () => { localStorage.clear(); store.init(); };
 const catOf = (name) => store.getCategories().flatMap((m) => [m, ...m.subs]).find((c) => c.name === name);
@@ -129,7 +130,7 @@ test('default tree matches the spec exactly', () => {
     ['Personal Expenses', ['Entertainment', 'Gifts', 'Clothing', 'Hobbies']],
     ['Savings & Investments', ['Investment Accounts', 'Savings Accounts', 'Retirement Contributions']],
     ['Debt Payments', ['Credit Card Payments', 'Personal Loans', 'Student Loans']],
-    ['Other Expenses', ['Other (Specify)', 'Taxes', 'Church', 'Fees']],
+    ['Other Expenses', ['Other (Specify)', 'Taxes', 'Church', 'Fees', 'Currency exchange']],
   ]);
   const ids = cats.flatMap((m) => [m.id, ...m.subs.map((s) => s.id)]);
   assert.equal(new Set(ids).size, ids.length, 'ids are unique');
@@ -139,6 +140,8 @@ test('default tree matches the spec exactly', () => {
   const loanSubs = cats.flatMap((m) => m.subs.filter((s) => s.isLoan).map((s) => `${m.name}/${s.name}`));
   assert.deepEqual(loanSubs, ['Other Income/Loans'], 'the one place a loan taken is logged');
   assert.deepEqual(cats.filter((m) => m.repaysLoans).map((m) => m.name), ['Debt Payments']);
+  const exchangeSubs = cats.flatMap((m) => m.subs.filter((s) => s.isExchange).map((s) => `${m.name}/${s.name}`));
+  assert.deepEqual(exchangeSubs, ['Other Expenses/Currency exchange'], 'the one place currency bought is logged');
   assert.deepEqual(schema.sanitizeCategories(cats), cats, 'the defaults are valid under their own validator');
 });
 
@@ -226,23 +229,23 @@ test('totals are correct after adding, editing and deleting (savings shown apart
     const month = store.getTransactions().filter((t) => !t.deleted && t.date.startsWith('2026-09'));
     return schema.summarize(month, store.getCategories());
   };
-  assert.deepEqual(summary(), { income: 0, spending: 0, savings: 0, borrowed: 0, repaid: 0, loanCost: 0, net: 0, count: 0 });
+  assert.deepEqual(summary(), { income: 0, spending: 0, savings: 0, borrowed: 0, repaid: 0, loanCost: 0, exchanged: 0, net: 0, count: 0 });
 
   const salary = add('Employment Income', 'Salary / Wages', 2_000_000);
   const food = add('Food', 'Groceries', 150_000);
   const rent = add('Housing & Technology', 'Data', 50_000);
   const saved = add('Savings & Investments', 'Savings Accounts', 300_000);
-  assert.deepEqual(summary(), { income: 2_000_000, spending: 200_000, savings: 300_000, borrowed: 0, repaid: 0, loanCost: 0, net: 1_500_000, count: 4 });
+  assert.deepEqual(summary(), { income: 2_000_000, spending: 200_000, savings: 300_000, borrowed: 0, repaid: 0, loanCost: 0, exchanged: 0, net: 1_500_000, count: 4 });
 
   store.updateTransaction(food.id, { amount: 175_000 });
-  assert.deepEqual(summary(), { income: 2_000_000, spending: 225_000, savings: 300_000, borrowed: 0, repaid: 0, loanCost: 0, net: 1_475_000, count: 4 });
+  assert.deepEqual(summary(), { income: 2_000_000, spending: 225_000, savings: 300_000, borrowed: 0, repaid: 0, loanCost: 0, exchanged: 0, net: 1_475_000, count: 4 });
 
   store.updateTransaction(saved.id, { categoryId: mainOf('Food').id, subCategoryId: subOf('Food', 'Dining Out').id });
-  assert.deepEqual(summary(), { income: 2_000_000, spending: 525_000, savings: 0, borrowed: 0, repaid: 0, loanCost: 0, net: 1_475_000, count: 4 },
+  assert.deepEqual(summary(), { income: 2_000_000, spending: 525_000, savings: 0, borrowed: 0, repaid: 0, loanCost: 0, exchanged: 0, net: 1_475_000, count: 4 },
     're-categorising moves the amount between spending and savings');
 
   store.deleteTransaction(rent.id);
-  assert.deepEqual(summary(), { income: 2_000_000, spending: 475_000, savings: 0, borrowed: 0, repaid: 0, loanCost: 0, net: 1_525_000, count: 3 });
+  assert.deepEqual(summary(), { income: 2_000_000, spending: 475_000, savings: 0, borrowed: 0, repaid: 0, loanCost: 0, exchanged: 0, net: 1_525_000, count: 3 });
   store.restoreTransaction(rent.id);
   assert.equal(summary().spending, 525_000);
 
@@ -336,7 +339,7 @@ test('changing currency relabels without converting, and adjusts for decimals', 
   const a = add('Food', 'Groceries', 50_000);
   const b = add('Employment Income', 'Bonuses', 1_200_000);
   const preview = store.previewCurrencyChange('USD');
-  assert.deepEqual(preview, { count: 2, rounded: 0, fromDecimals: 0, toDecimals: 2 });
+  assert.deepEqual(preview, { count: 2, rounded: 0, fromDecimals: 0, toDecimals: 2, others: [] });
 
   store.changeCurrency('USD');
   const byId = (id) => store.getTransactions().find((t) => t.id === id);
@@ -440,9 +443,9 @@ test('loans: borrowed money is not income; only the charge is spending, paid fir
   repayLoan(loan, 275_000, { date: '2026-10-08' });
 
   assert.deepEqual(totalsFor('2026-09'),
-    { income: 1_000_000, spending: 50_000, savings: 0, borrowed: 500_000, repaid: 225_000, loanCost: 50_000, net: 1_225_000, count: 3 });
+    { income: 1_000_000, spending: 50_000, savings: 0, borrowed: 500_000, repaid: 225_000, loanCost: 50_000, exchanged: 0, net: 1_225_000, count: 3 });
   assert.deepEqual(totalsFor('2026-10'),
-    { income: 0, spending: 0, savings: 0, borrowed: 0, repaid: 275_000, loanCost: 0, net: -275_000, count: 1 });
+    { income: 0, spending: 0, savings: 0, borrowed: 0, repaid: 275_000, loanCost: 0, exchanged: 0, net: -275_000, count: 1 });
 });
 
 test('loans: a payment smaller than the charge is all cost, and loanCost shows it was paid', () => {
@@ -451,7 +454,7 @@ test('loans: a payment smaller than the charge is all cost, and loanCost shows i
   repayLoan(loan, 28_287);
   // The whole payment is the lender's charge: an expense, not borrowed money paid back.
   assert.deepEqual(totalsFor('2026-09'),
-    { income: 0, spending: 28_287, savings: 0, borrowed: 345_800, repaid: 0, loanCost: 28_287, net: 317_513, count: 2 });
+    { income: 0, spending: 28_287, savings: 0, borrowed: 345_800, repaid: 0, loanCost: 28_287, exchanged: 0, net: 317_513, count: 2 });
   assert.equal(loans.buildLoans(store.getTransactions()).byId.get(loan.id).left, 348_635);
 });
 
@@ -462,7 +465,7 @@ test('loans: old entries without loan details count as before (income, and spend
   assert.equal('loan' in old, false, 'no loan field unless one was given');
   assert.equal('loanId' in paid, false);
   assert.deepEqual(totalsFor('2026-09'),
-    { income: 300_000, spending: 320_000, savings: 0, borrowed: 0, repaid: 0, loanCost: 0, net: -20_000, count: 2 });
+    { income: 300_000, spending: 320_000, savings: 0, borrowed: 0, repaid: 0, loanCost: 0, exchanged: 0, net: -20_000, count: 2 });
   const upgraded = store.updateTransaction(old.id, { loan: { payable: 320_000, dueDate: '2026-10-15' } });
   assert.deepEqual(upgraded.loan, { payable: 320_000, dueDate: '2026-10-15' }, 'editing an old entry can make it a tracked loan');
   assert.equal(totalsFor('2026-09').borrowed, 300_000);
@@ -658,7 +661,7 @@ test('import validation: bad files are refused, bad records are skipped and coun
   file.transactions.push(
     { ...good, id: 'bbbbbbbb-1', amount: 12.5 },
     { ...good, id: 'bbbbbbbb-2', date: '2026-13-01' },
-    { ...good, id: 'bbbbbbbb-3', currency: 'EUR' },
+    { ...good, id: 'bbbbbbbb-3', type: 'income', categoryId: 'inc.employment', subCategoryId: null, currency: 'EUR' },
     { ...good },
     'junk',
   );
@@ -677,13 +680,155 @@ test('CSV export: the six columns, plain amounts, escaping, and formula defusing
   store.deleteTransaction(gone.id);
 
   const csv = buildCsv(store.getState());
-  assert.ok(csv.startsWith('﻿date,type,main category,sub-category,amount,note\r\n'));
+  assert.ok(csv.startsWith('﻿date,type,main category,sub-category,amount,currency,amount in UGX,got,note\r\n'));
   const lines = csv.slice(1).split('\r\n');
-  assert.equal(lines[1], '2026-09-01,Income,Employment Income,Salary / Wages,2000000,');
-  assert.equal(lines[2], '2026-09-02,Expense,Food,Groceries,50000,"Milk, ""fresh""\nand bread"');
-  assert.equal(lines[3], `2026-09-03,Expense,Other Expenses,Other (Specify),7000,"'=HYPERLINK(""http://x"")"`);
+  assert.equal(lines[1], '2026-09-01,Income,Employment Income,Salary / Wages,2000000,UGX,2000000,,');
+  assert.equal(lines[2], '2026-09-02,Expense,Food,Groceries,50000,UGX,50000,,"Milk, ""fresh""\nand bread"');
+  assert.equal(lines[3], `2026-09-03,Expense,Other Expenses,Other (Specify),7000,UGX,7000,,"'=HYPERLINK(""http://x"")"`);
   assert.ok(!csv.includes('Dining Out'), 'deleted transactions are not exported');
 
   store.changeCurrency('USD');
-  assert.ok(buildCsv(store.getState()).includes('2026-09-01,Income,Employment Income,Salary / Wages,2000000.00,'));
+  assert.ok(buildCsv(store.getState()).includes('2026-09-01,Income,Employment Income,Salary / Wages,2000000.00,USD,2000000.00,,'));
+});
+
+/* ---------------------------------------------------------------- currency exchange */
+
+const buyRwf = (gave, got, extra = {}) =>
+  add('Other Expenses', 'Currency exchange', gave, { exchange: { amount: got, currency: 'RWF' }, date: '2026-09-18', ...extra });
+const spendRwf = (mainName, subName, amount, extra = {}) => add(mainName, subName, amount, { currency: 'RWF', date: '2026-09-20', ...extra });
+const cashTotals = (month = '2026-09') => {
+  const all = store.getTransactions();
+  const cash = fx.buildCash(all, store.getSettings().currency);
+  const live = all.filter((t) => !t.deleted && t.date.startsWith(month)).map(cash.inMain);
+  return schema.summarize(live, store.getCategories(), loans.buildLoans(all));
+};
+
+test('exchange: the flag stays on an expense sub-category only', () => {
+  const cats = schema.defaultCategories();
+  assert.equal(schema.isExchangeCategory(cats, 'exp.other', 'exp.other.currency-exchange'), true);
+  assert.equal(schema.isExchangeCategory(cats, 'exp.other', 'exp.other.fees'), false);
+  const sub = schema.findSub(cats, 'exp.other', 'exp.other.currency-exchange');
+  const onIncome = cats.map((m) => (m.id === 'inc.other' ? { ...m, subs: [...m.subs, { ...sub, id: 'inc.other.x' }] } : m));
+  assert.equal(schema.findSub(schema.sanitizeCategories(onIncome), 'inc.other', 'inc.other.x').isExchange, false, 'income can\'t buy currency');
+});
+
+test('exchange: not income or spending; a franc expense counts at what the francs cost', () => {
+  fresh();
+  add('Employment Income', 'Salary / Wages', 1_000_000);
+  const ex = buyRwf(350_000, 100_000);
+  const lunch = spendRwf('Food', 'Dining Out', 5_000);
+  assert.deepEqual([ex.currency, ex.amount, ex.exchange], ['UGX', 350_000, { amount: 100_000, currency: 'RWF' }]);
+  assert.deepEqual([lunch.currency, lunch.amount], ['RWF', 5_000]);
+  assert.equal(schema.bucketOf(store.getCategories(), ex), 'exchanged');
+  const t = cashTotals();
+  assert.deepEqual([t.income, t.spending, t.exchanged, t.net], [1_000_000, 17_500, 350_000, 982_500]);
+});
+
+test('exchange: spending more than is left is refused, saying what is left', () => {
+  fresh();
+  buyRwf(350_000, 100_000);
+  spendRwf('Food', 'Dining Out', 13_000);
+  assert.throws(() => spendRwf('Food', 'Groceries', 87_001), /more than the RF\s87,000 you have left\. Record the exchange first\./);
+  spendRwf('Food', 'Groceries', 87_000);
+  assert.throws(() => spendRwf('Food', 'Groceries', 1), /You have no RWF left\. Record the exchange first\./);
+});
+
+test('exchange: only spending above zero can be in another currency', () => {
+  fresh();
+  buyRwf(350_000, 100_000);
+  assert.throws(() => add('Employment Income', 'Bonuses', 5_000, { currency: 'RWF' }), /Only spending can be in RWF\. Income stays in USh\./);
+  assert.throws(() => spendRwf('Savings & Investments', 'Savings Accounts', 5_000), /Savings stay in USh\. Only spending can be in RWF\./);
+  assert.throws(() => spendRwf('Food', 'Dining Out', -500), /An amount in RWF must be above zero\./);
+  const loan = takeLoan(100_000, 110_000);
+  assert.throws(() => spendRwf('Debt Payments', 'Personal Loans', 5_000, { loanId: loan.id }), /A loan repayment stays in USh\./);
+});
+
+test('exchange: the category and the fields must agree', () => {
+  fresh();
+  assert.throws(() => add('Other Expenses', 'Fees', 5_000, { exchange: { amount: 1_000, currency: 'RWF' } }), /Only a Currency exchange expense can record currency bought\./);
+  assert.throws(() => add('Other Expenses', 'Currency exchange', 5_000), /Enter what you got for this exchange\./);
+  assert.throws(() => buyRwf(5_000, 1_000, { exchange: { amount: 1_000, currency: 'UGX' } }), /already in UGX/);
+  assert.throws(() => buyRwf(5_000, 0), /what you got must be a whole number above zero/);
+});
+
+test('exchange: one whose francs are spent cannot be deleted, shrunk or recategorised', () => {
+  fresh();
+  const ex = buyRwf(350_000, 100_000);
+  const lunch = spendRwf('Food', 'Dining Out', 13_000);
+  assert.throws(() => store.deleteTransaction(ex.id), /RF\s13,000 of the RWF bought is already spent\. Delete those expenses first\./);
+  assert.throws(() => store.updateTransaction(ex.id, { exchange: { amount: 10_000, currency: 'RWF' } }),
+    /RF\s13,000 of the RWF bought is already spent, so this exchange can't get less than RF\s13,000\./);
+  store.updateTransaction(ex.id, { exchange: { amount: 13_000, currency: 'RWF' } });
+  assert.throws(() => store.updateTransaction(ex.id, { subCategoryId: subOf('Other Expenses', 'Fees').id, exchange: null }), /already spent/);
+  store.deleteTransaction(lunch.id);
+  store.deleteTransaction(ex.id);
+  assert.equal(store.getTransactions().filter((t) => !t.deleted).length, 0);
+});
+
+test('exchange: editing a franc expense counts its own francs as available', () => {
+  fresh();
+  buyRwf(350_000, 100_000);
+  const gift = spendRwf('Personal Expenses', 'Gifts', 60_000);
+  store.updateTransaction(gift.id, { amount: 100_000 });
+  assert.throws(() => store.updateTransaction(gift.id, { amount: 100_001 }), /more than the RF\s100,000 you have left/);
+});
+
+test('exchange: restoring a deleted franc expense is checked like a new one', () => {
+  fresh();
+  buyRwf(350_000, 100_000);
+  const first = spendRwf('Food', 'Groceries', 60_000);
+  store.deleteTransaction(first.id);
+  spendRwf('Food', 'Groceries', 50_000);
+  assert.throws(() => store.restoreTransaction(first.id), /more than the RF\s50,000 you have left/);
+});
+
+test('exchange: entries in another currency survive a reload and a backup round trip', () => {
+  fresh();
+  buyRwf(350_000, 100_000);
+  spendRwf('Food', 'Dining Out', 5_000);
+  const before = cashTotals();
+  store.init();
+  assert.equal(store.getTransactions().length, 2, 'nothing skipped as "different currency"');
+  const parsed = store.parseBackup(JSON.stringify(store.exportBackup()));
+  assert.equal(parsed.skipped.length, 0);
+  store.applyImport(parsed, 'replace');
+  assert.deepEqual(cashTotals(), before);
+});
+
+test('exchange: the main currency cannot change while money in another currency is recorded', () => {
+  fresh();
+  buyRwf(350_000, 100_000);
+  assert.throws(() => store.changeCurrency('USD'), /RWF/);
+  assert.equal(store.getSettings().currency, 'UGX');
+});
+
+test('exchange: version 3 data gets the Currency exchange sub-category', () => {
+  const v3Tree = schema.defaultCategories().map((m) => ({ ...m, subs: m.subs.filter((s) => s.id !== 'exp.other.currency-exchange') }));
+  const migrated = store.migrate({ schemaVersion: 3, categories: v3Tree, transactions: [] });
+  const cats = schema.sanitizeCategories(migrated.categories);
+  assert.equal(schema.isExchangeCategory(cats, 'exp.other', 'exp.other.currency-exchange'), true);
+  assert.equal(cats.flatMap((m) => m.subs).filter((s) => s.isExchange).length, 1);
+  const again = store.migrate({ schemaVersion: 3, categories: migrated.categories, transactions: [] });
+  assert.equal(again.categories.flatMap((m) => m.subs).filter((s) => s.id === 'exp.other.currency-exchange').length, 1, 'never added twice');
+  assert.deepEqual(store.migrate({ schemaVersion: 3, transactions: [] }).categories, undefined, 'no tree, nothing to add');
+});
+
+test('exchange: a backup keeps a foreign expense, skips foreign income', () => {
+  fresh();
+  buyRwf(350_000, 100_000);
+  const lunch = spendRwf('Food', 'Dining Out', 5_000);
+  const file = store.exportBackup();
+  file.transactions.push({ ...lunch, id: 'cccccccc-1', type: 'income', categoryId: 'inc.employment', subCategoryId: null });
+  const parsed = store.parseBackup(JSON.stringify(file));
+  assert.equal(parsed.backup.transactions.length, 2);
+  assert.equal(parsed.skipped.length, 1);
+});
+
+test('exchange: the CSV says what each line counted as, and what an exchange got', () => {
+  fresh();
+  buyRwf(350_000, 100_000);
+  spendRwf('Food', 'Dining Out', 5_000, { note: 'Lunch' });
+  const lines = buildCsv(store.getState()).slice(1).split('\r\n');
+  assert.equal(lines[1], '2026-09-18,Exchange,Other Expenses,Currency exchange,350000,UGX,,100000 RWF,');
+  assert.equal(lines[2], '2026-09-20,Expense,Food,Dining Out,5000,RWF,17500,,Lunch');
 });

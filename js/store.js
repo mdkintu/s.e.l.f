@@ -10,26 +10,30 @@
 //   { schemaVersion, settings, categories, transactions }
 // Transaction:
 //   { id, type, amount, currency, categoryId, subCategoryId, date, note, createdAt, updatedAt, deleted,
-//     loan?, loanId? }
+//     loan?, loanId?, exchange? }
 //   amount is an integer in the currency's smallest unit. date is a local 'YYYY-MM-DD'.
 //   Deleting only sets `deleted: true` (soft delete), which Step 4 sync needs.
 //   loan   — only on income in a Loans category: { payable, dueDate }. `amount` is what was
 //            received; `payable` (same units) is what must be paid back. See loans.js.
 //   loanId — only on spending in Debt Payments: the id of the loan this repays.
-//   Both are left out entirely when not used, so ordinary transactions keep their old shape.
+//   exchange — only on spending in Currency exchange: { amount, currency }, what was got for
+//            `amount` (in the main currency). See fx.js.
+//   `currency` is the main currency, except on spending paid from cash in another currency.
+//   The optional fields are left out entirely when not used, so ordinary transactions keep their old shape.
 //
 // While the ledger is locked there is no state and no key in memory: reads return empty
 // values and every write throws. The key is only ever a non-extractable CryptoKey.
 
 import {
   defaultCategories, sanitizeCategories, mergeCategories, newId, noteRequired, findMain, findSub, SchemaError,
-  isLoanCategory, repaysLoans, alignToTree,
+  isLoanCategory, repaysLoans, alignToTree, isExchangeCategory, EXCHANGE_SUB, EXCHANGE_SUB_ID,
 } from './schema.js';
 import { DEFAULT_CURRENCY, isCurrencyCode, currencyInfo, rescale, formatMoney } from './money.js';
 import { isLoanEntry, isRepayment } from './loans.js';
+import { isExchange, isForeign } from './fx.js';
 import * as vault from './crypto.js';
 
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 export class StoreError extends Error {}
 
 const KEY = 'self.data';
@@ -106,6 +110,20 @@ const MIGRATIONS = {
       })),
     };
   },
+  // 3 → 4: currency exchange. The built-in "Other Expenses › Currency exchange" records currency
+  // bought (fx.js). Add it unless it is already somewhere in the tree (a sub may have been moved).
+  3: (d) => {
+    if (!Array.isArray(d.categories)) return d;
+    if (d.categories.some((m) => Array.isArray(m?.subs) && m.subs.some((s) => s?.id === EXCHANGE_SUB_ID))) return d;
+    const sub = {
+      id: EXCHANGE_SUB_ID, name: EXCHANGE_SUB.name, emoji: EXCHANGE_SUB.emoji, color: '', enabled: true,
+      custom: false, requiresNote: false, isLoan: false, isExchange: true,
+    };
+    return {
+      ...d,
+      categories: d.categories.map((m) => (m?.id === 'exp.other' && Array.isArray(m.subs) ? { ...m, subs: [...m.subs, sub] } : m)),
+    };
+  },
 };
 
 /** Bring a parsed document up to SCHEMA_VERSION. Refuses documents from a newer app. */
@@ -169,6 +187,16 @@ function cleanTransaction(raw) {
     if (dueDate < raw.date) return { reason: "the due date can't be before the day the loan was taken" };
     loan = { payable, dueDate };
   }
+  let exchange = null;
+  if (raw.exchange != null) {
+    if (raw.type !== 'expense') return { reason: 'only an expense can buy another currency' };
+    const { amount, currency } = typeof raw.exchange === 'object' ? raw.exchange : {};
+    if (!Number.isSafeInteger(amount) || amount <= 0) return { reason: 'what you got must be a whole number above zero' };
+    if (!isCurrencyCode(currency)) return { reason: 'bad currency got' };
+    if (raw.amount <= 0) return { reason: 'what you gave must be above zero' };
+    if (raw.loanId != null) return { reason: "an exchange can't repay a loan" };
+    exchange = { amount, currency };
+  }
   let loanId = null;
   if (raw.loanId != null) {
     if (raw.type !== 'expense') return { reason: 'only an expense can repay a loan' };
@@ -192,8 +220,19 @@ function cleanTransaction(raw) {
       deleted: raw.deleted === true,
       ...(loan ? { loan } : {}),
       ...(loanId ? { loanId } : {}),
+      ...(exchange ? { exchange } : {}),
     },
   };
+}
+
+/**
+ * Whether a transaction belongs in a ledger kept in `main`: in that currency, or spending above
+ * zero paid from cash in another one. An exchange gives `main` and gets something else.
+ * The rules that span records (enough of that cash left) are in checkCurrency().
+ */
+function fitsLedger(tx, main) {
+  if (isExchange(tx)) return tx.currency === main && tx.exchange.currency !== main;
+  return tx.currency === main || (tx.type === 'expense' && tx.amount > 0 && !tx.loanId);
 }
 
 function cleanSettings(raw = {}) {
@@ -247,7 +286,7 @@ function normalize(data) {
   for (const raw of Array.isArray(data.transactions) ? data.transactions : []) {
     const { tx, reason } = cleanTransaction(raw);
     if (!tx) { skipped.push(reason); continue; }
-    if (tx.currency !== settings.currency) { skipped.push('different currency'); continue; }
+    if (!fitsLedger(tx, settings.currency)) { skipped.push('different currency'); continue; }
     if (seen.has(tx.id)) { skipped.push('duplicate id'); continue; }
     seen.add(tx.id);
     transactions.push(tx);
@@ -649,6 +688,19 @@ export function updateSettings(patch) {
   commit(touch(next, changed ? ['settings'] : []));
 }
 
+/** The other currencies that live entries are in (exchanges and what was spent from them). */
+export function otherCurrencies() {
+  requireOpen();
+  const main = state.settings.currency;
+  const codes = new Set();
+  for (const t of state.transactions) {
+    if (t.deleted) continue;
+    if (isExchange(t)) codes.add(t.exchange.currency);
+    else if (isForeign(t, main)) codes.add(t.currency);
+  }
+  return [...codes].sort();
+}
+
 /** What changing currency would do — used to warn before it happens. Counts visible transactions. */
 export function previewCurrencyChange(code) {
   requireOpen();
@@ -661,7 +713,7 @@ export function previewCurrencyChange(code) {
     count += 1;
     if (rescale(t.amount, from, to).rounded) rounded += 1;
   }
-  return { count, rounded, fromDecimals: from, toDecimals: to };
+  return { count, rounded, fromDecimals: from, toDecimals: to, others: otherCurrencies() };
 }
 
 /**
@@ -671,7 +723,12 @@ export function previewCurrencyChange(code) {
 export function changeCurrency(code) {
   requireOpen();
   if (!isCurrencyCode(code)) throw new StoreError('That is not a valid currency code.');
-  const from = currencyInfo(state.settings.currency).decimals;
+  const others = otherCurrencies();
+  if (others.length) {
+    throw new StoreError(`You have money in ${others.join(' and ')} recorded, so the main currency can't change. Delete those entries first.`);
+  }
+  const old = state.settings.currency;
+  const from = currencyInfo(old).decimals;
   const to = currencyInfo(code).decimals;
   const stamp = nowIso();
   const relabel = (amount) => {
@@ -679,7 +736,8 @@ export function changeCurrency(code) {
     if (!Number.isSafeInteger(minor)) throw new StoreError('An amount is too large to relabel in that currency.');
     return minor;
   };
-  const transactions = state.transactions.map((t) => ({
+  // Deleted entries in another currency stay as they were: only the main currency is relabelled.
+  const transactions = state.transactions.map((t) => (t.currency !== old ? t : {
     ...t,
     amount: relabel(t.amount),
     ...(t.loan ? { loan: { ...t.loan, payable: relabel(t.loan.payable) } } : {}),
@@ -758,7 +816,60 @@ function checkLoan(tx, before = null) {
   }
 }
 
-const FIELDS = ['type', 'amount', 'categoryId', 'subCategoryId', 'date', 'note', 'loan', 'loanId'];
+/** Cash in `code`: bought, spent from it, and left, over the live transactions except `exceptId`. */
+function cashIn(code, exceptId = null) {
+  const main = state.settings.currency;
+  let got = 0;
+  let spent = 0;
+  for (const t of state.transactions) {
+    if (t.deleted || t.id === exceptId) continue;
+    if (isExchange(t) && t.exchange.currency === code) got += t.exchange.amount;
+    else if (t.currency === code && isForeign(t, main)) spent += t.amount;
+  }
+  return { got, spent, left: got - spent };
+}
+
+const notEnough = (left, code) => new StoreError(left > 0
+  ? `That's more than the ${formatMoney(left, code)} you have left. Record the exchange first.`
+  : `You have no ${code} left. Record the exchange first.`);
+
+/**
+ * Rules for other currencies: an exchange is a Currency exchange expense that gives the main
+ * currency for another; only spending above zero is paid in another currency, and only from cash
+ * that was bought; an exchange can't shrink below what has been spent from it. See fx.js.
+ */
+function checkCurrency(tx, before = null) {
+  const main = state.settings.currency;
+  const mainSymbol = currencyInfo(main).symbol;
+  const exchangeCategory = isExchangeCategory(state.categories, tx.categoryId, tx.subCategoryId);
+  if (isExchange(tx)) {
+    if (!exchangeCategory) throw new StoreError('Only a Currency exchange expense can record currency bought.');
+    if (tx.currency !== main) throw new StoreError(`What you gave is counted in ${main}, the main currency.`);
+    if (tx.exchange.currency === main) throw new StoreError(`You got ${main}, and this ledger is already in ${main}: that isn't an exchange.`);
+  } else if (exchangeCategory) {
+    throw new StoreError('Enter what you got for this exchange.');
+  }
+  if (tx.currency !== main) {
+    const code = tx.currency;
+    if (tx.type !== 'expense') throw new StoreError(`Only spending can be in ${code}. Income stays in ${mainSymbol}.`);
+    if (findMain(state.categories, tx.categoryId)?.isSavings) throw new StoreError(`Savings stay in ${mainSymbol}. Only spending can be in ${code}.`);
+    if (tx.loanId) throw new StoreError(`A loan repayment stays in ${mainSymbol}.`);
+    if (tx.amount <= 0) throw new StoreError(`An amount in ${code} must be above zero.`);
+    const { left } = cashIn(code, tx.id);
+    if (tx.amount > left) throw notEnough(left, code);
+  }
+  if (before && isExchange(before)) {
+    const code = before.exchange.currency;
+    const got = isExchange(tx) && tx.exchange.currency === code ? tx.exchange.amount : 0;
+    const rest = cashIn(code, before.id);
+    const left = rest.left + got;
+    if (left < 0) {
+      throw new StoreError(`${formatMoney(rest.spent, code)} of the ${code} bought is already spent, so this exchange can't get less than ${formatMoney(got - left, code)}.`);
+    }
+  }
+}
+
+const FIELDS = ['type', 'amount', 'currency', 'categoryId', 'subCategoryId', 'date', 'note', 'loan', 'loanId', 'exchange'];
 const pick = (obj) => Object.fromEntries(FIELDS.filter((k) => k in obj).map((k) => [k, obj[k]]));
 
 export function addTransaction(input) {
@@ -766,12 +877,13 @@ export function addTransaction(input) {
   const stamp = nowIso();
   const candidate = {
     subCategoryId: null, note: '', ...pick(input),
-    id: newId(), currency: state.settings.currency, createdAt: stamp, updatedAt: stamp, deleted: false,
+    id: newId(), currency: input.currency ?? state.settings.currency, createdAt: stamp, updatedAt: stamp, deleted: false,
   };
   candidate.note = String(candidate.note).trim();
   const { tx, reason } = cleanTransaction(candidate);
   if (!tx) throw new StoreError(`Could not save: ${reason}.`);
   checkCategory(tx);
+  checkCurrency(tx);
   checkLoan(tx);
   commit(touch({ ...state, transactions: [...state.transactions, tx] }, [tx.id]));
   return tx;
@@ -785,6 +897,7 @@ export function updateTransaction(id, patch) {
   if (!tx) throw new StoreError(`Could not save: ${reason}.`);
   tx.note = tx.note.trim();
   checkCategory(tx);
+  checkCurrency(tx, current);
   checkLoan(tx, current);
   commit(touch({ ...state, transactions: state.transactions.map((t) => (t.id === id ? tx : t)) }, [tx.id]));
   return tx;
@@ -797,6 +910,15 @@ function setDeleted(id, deleted) {
   if (deleted && isLoanEntry(target)) {
     const n = repaymentsOf(id).length;
     if (n) throw new StoreError(`Delete its ${repaymentWord(n)} first.`);
+  }
+  if (deleted && !target.deleted && isExchange(target)) {
+    const code = target.exchange.currency;
+    const rest = cashIn(code, id);
+    if (rest.left < 0) throw new StoreError(`${formatMoney(rest.spent, code)} of the ${code} bought is already spent. Delete those expenses first.`);
+  }
+  if (!deleted && target.deleted && isForeign(target, state.settings.currency)) {
+    const { left } = cashIn(target.currency, id);
+    if (target.amount > left) throw notEnough(left, target.currency);
   }
   const stamp = nowIso();
   commit(touch({
@@ -978,7 +1100,7 @@ export async function applyRemoteItems(rows) {
       } catch { unreadable += 1; }
     } else if (kind === 'transaction') {
       const { tx } = cleanTransaction(payload);
-      if (!tx || tx.currency !== next.settings.currency) { unreadable += 1; continue; }
+      if (!tx || !fitsLedger(tx, next.settings.currency)) { unreadable += 1; continue; }
       const mine = byId.get(tx.id);
       // Newest updatedAt wins. A tie keeps what is here, so pulling back what we just pushed is a
       // no-op, and a local item that wins stays queued and goes up on the next push.

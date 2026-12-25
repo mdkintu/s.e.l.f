@@ -108,3 +108,31 @@ test('the list passed in is left as it was', () => {
   searchTransactions(list, cats, 'x', 0);
   assert.deepEqual(ids(list), [a.id, b.id]);
 });
+
+/* ---------------------------------------------------------------- other currencies */
+
+const findIn = (list, query) => ids(searchTransactions(list, cats, query, 0, 'UGX'));
+const exchange = (gave, got, fields = {}) => tx({
+  amount: gave, categoryId: 'exp.other', subCategoryId: 'exp.other.currency-exchange', exchange: { amount: got, currency: 'RWF' }, ...fields,
+});
+
+test('a currency code finds the entries in it and the exchanges that bought it', () => {
+  const bought = exchange(350_000, 100_000, { date: '2026-12-18' });
+  const lunch = tx({ amount: 5_000, currency: 'RWF', date: '2026-12-20' });
+  const home = tx({ amount: 5_000, date: '2026-12-19' });
+  assert.deepEqual(findIn([bought, lunch, home], 'rwf'), [lunch.id, bought.id]);
+  assert.deepEqual(findIn([bought, lunch, home], 'ugx'), [], 'the main currency is not a filter');
+});
+
+test('an amount matches as entered, in the entry\'s own currency', () => {
+  const lunch = tx({ amount: 5_000, currency: 'RWF' });
+  const usd = tx({ amount: 1_250, currency: 'USD' });
+  assert.deepEqual(findIn([lunch, usd], '5000'), [lunch.id]);
+  assert.deepEqual(findIn([lunch, usd], '12.50'), [usd.id], 'read with USD\'s two decimals, not UGX\'s none');
+});
+
+test('an exchange is found by what it got as well as what it gave', () => {
+  const bought = exchange(350_000, 100_000);
+  assert.deepEqual(findIn([bought], '100,000'), [bought.id]);
+  assert.deepEqual(findIn([bought], '350000'), [bought.id]);
+});

@@ -8,6 +8,7 @@ import * as money from './money.js';
 import { passphraseStrength, MIN_PASSPHRASE } from './crypto.js';
 import * as insights from './insights.js';
 import * as loans from './loans.js';
+import * as fx from './fx.js';
 import { searchTransactions } from './search.js';
 import { donutChart, barChart, niceScale } from './charts.js';
 import { buildCsv, download, stamp } from './backup.js';
@@ -85,12 +86,28 @@ const fullDateLabel = (dateStr) => relativeDay(dateStr) ?? fmtFull.format(dateFr
 const privacyOn = () => store.getSettings().privacyMode;
 const currencyCode = () => store.getSettings().currency;
 
-/** Amount as HTML. With Privacy Mode on, no digits reach the DOM at all. */
-function amountHtml(minor, sign = '') {
+/** Amount as HTML, in `code` (the main currency unless given). With Privacy Mode on, no digits reach the DOM at all. */
+function amountHtml(minor, sign = '', code = currencyCode()) {
   if (privacyOn()) return html`<span aria-hidden="true">••••</span><span class="sr-only">amount hidden</span>`;
   // If amount is negative, it has its own sign; ignore the provided sign
   const displaySign = minor < 0 ? '' : sign;
-  return html`${displaySign}${money.formatMoney(minor, currencyCode())}`;
+  return html`${displaySign}${money.formatMoney(minor, code)}`;
+}
+
+const fmtRate = new Intl.NumberFormat(locale, { maximumFractionDigits: 4 });
+
+/** "1 RWF = USh 3.5": what one unit of `gotCode` cost in the main currency. A ratio, not an amount. */
+function rateLine(gave, got, gotCode) {
+  const main = currencyCode();
+  const rate = fx.rateText(gave, got, money.decimalsFor(main), money.decimalsFor(gotCode));
+  return `1 ${gotCode} = ${money.currencyInfo(main).symbol} ${fmtRate.format(rate)}`;
+}
+
+/** The currency the latest exchange bought, to offer first next time ('' if none yet). */
+function lastBought() {
+  const list = store.getTransactions().filter((t) => !t.deleted && fx.isExchange(t));
+  list.sort((a, b) => a.date.localeCompare(b.date) || a.createdAt.localeCompare(b.createdAt));
+  return list.at(-1)?.exchange.currency ?? '';
 }
 
 /* ---------- errors ---------- */
@@ -250,6 +267,10 @@ function createTxForm(root, { prefix, mode, tx = null, preset = null, saveLabel 
     dueTouched: Boolean(start.loan),
     // Loan repaid (expense under Debt Payments): which loan, '' for none.
     loanId: start.loanId ?? '',
+    // The amount's currency: the main one, or one held in cash (spending only).
+    cur: start.currency ?? currencyCode(),
+    // Currency exchange: the currency got, offered as the one bought last time.
+    gotCur: start.exchange?.currency ?? lastBought(),
   };
 
   put(root, html`
@@ -260,7 +281,10 @@ function createTxForm(root, { prefix, mode, tx = null, preset = null, saveLabel 
       </div>
 
       <div>
-        <label class="field-label" id="${p('amount-label')}" for="${p('amount')}">Amount</label>
+        <div class="flex flex-wrap items-end justify-between gap-x-3 gap-y-1">
+          <label class="field-label" id="${p('amount-label')}" for="${p('amount')}">Amount</label>
+          <div id="${p('cur')}" class="mini mb-1" role="radiogroup" aria-label="Currency of this amount" hidden></div>
+        </div>
         <div class="flex items-center rounded-2xl border border-slate-300 bg-white focus-within:ring-2 focus-within:ring-teal-600 dark:border-slate-600 dark:bg-slate-950">
           <span id="${p('symbol')}" class="pl-4 text-lg font-medium text-slate-600 dark:text-slate-400" aria-hidden="true"></span>
           <input id="${p('amount')}" type="text" style="outline: none" placeholder="0" autocomplete="off" autocapitalize="off" spellcheck="false"
@@ -268,6 +292,16 @@ function createTxForm(root, { prefix, mode, tx = null, preset = null, saveLabel 
                  class="min-h-14 w-full min-w-0 bg-transparent px-3 text-3xl font-semibold tabular-nums placeholder:text-slate-400">
         </div>
         <p id="${p('hint')}" class="mt-1 min-h-5 text-sm muted"></p>
+      </div>
+
+      <div id="${p('got-box')}" class="space-y-1" hidden>
+        <label class="field-label" for="${p('got')}">You got</label>
+        <div class="flex gap-2">
+          <select id="${p('got-cur')}" class="input w-auto max-w-[45%]" aria-label="Currency you got"></select>
+          <input id="${p('got')}" type="text" placeholder="0" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="done"
+                 aria-describedby="${p('rate')}" class="input min-w-0 flex-1 tabular-nums">
+        </div>
+        <p id="${p('rate')}" class="min-h-5 text-sm muted"></p>
       </div>
 
       <fieldset>
@@ -337,14 +371,24 @@ function createTxForm(root, { prefix, mode, tx = null, preset = null, saveLabel 
   const payableEl = el('payable');
   const dueEl = el('due');
   const pickEl = el('loan-pick');
+  const curEl = el('cur');
+  const gotEl = el('got');
+  const gotCurEl = el('got-cur');
   const categories = () => store.getCategories();
   const keep = editing || preset ? { mainId: start.categoryId, subId: start.subCategoryId } : {};
   const visible = () => schema.visibleMains(categories(), st.type, keep);
-  const decimals = () => money.decimalsFor(currencyCode());
+  const main = () => currencyCode();
+  const exchanging = () => st.type === 'expense' && schema.isExchangeCategory(categories(), st.mainId, st.subId);
+  /** The currency the Amount field is in: an exchange always gives the main currency. */
+  const amountCode = () => (exchanging() ? main() : st.cur);
+  const decimals = () => money.decimalsFor(amountCode());
+  /** Cash in other currencies, leaving out the entry being edited: its own money is available to it. */
+  const cashNow = (extra = []) => fx.buildCash([...store.getTransactions().filter((t) => t.id !== tx?.id), ...extra], main());
 
   if (start.amount != null) amountEl.value = money.minorToDecimalString(start.amount, decimals());
   if (start.note) noteEl.value = start.note;
   if (start.loan) payableEl.value = money.minorToDecimalString(start.loan.payable, decimals());
+  if (start.exchange?.amount) gotEl.value = money.minorToDecimalString(start.exchange.amount, money.decimalsFor(start.exchange.currency));
 
   // Which loan fields apply to the category chosen right now.
   const takingLoan = () => st.type === 'income' && schema.isLoanCategory(categories(), st.mainId, st.subId);
@@ -352,18 +396,70 @@ function createTxForm(root, { prefix, mode, tx = null, preset = null, saveLabel 
   // A new loan needs its payable amount; an old Loans entry may be saved without one, as before.
   const payableRequired = () => !editing || Boolean(tx?.loan);
 
+  /** The currencies the amount can be in: the main one, plus any other while some of it is held. */
+  function currencyChoices() {
+    if (st.type !== 'expense' || exchanging() || (repaying() && st.loanId)) return [];
+    const codes = new Set([...cashNow().byCurrency.values()].filter((c) => c.left > 0).map((c) => c.code));
+    if (st.cur !== main()) codes.add(st.cur); // an entry being edited keeps its own currency on offer
+    codes.delete(main());
+    return codes.size ? [main(), ...[...codes].sort()] : [];
+  }
+
   function drawAmount() {
-    const info = money.currencyInfo(currencyCode());
+    const choices = currencyChoices();
+    if (!choices.includes(st.cur)) st.cur = main();
+    curEl.hidden = choices.length === 0;
+    put(curEl, html`${choices.map((c) => html`
+      <label class="seg"><input type="radio" class="sr-only" name="${p('cur')}" value="${c}" ${c === st.cur ? 'checked' : ''}><span class="seg-face">${c}</span></label>`)}`);
+    const info = money.currencyInfo(amountCode());
     el('symbol').textContent = info.symbol;
     amountEl.inputMode = info.decimals === 0 ? 'numeric' : 'decimal';
     amountEl.classList.toggle('privacy-mask', privacyOn());
+    drawExchange();
     updateHint();
   }
 
+  /** Currency exchange: what was got, and the rate the two amounts make. */
+  function drawExchange() {
+    const on = exchanging();
+    el('got-box').hidden = !on;
+    if (!on) return;
+    if (gotCurEl.dataset.main !== main()) {
+      const list = money.listCurrencies().filter((c) => c.code !== main());
+      gotCurEl.replaceChildren(new Option('Choose a currency', ''), ...list.map((c) => new Option(`${c.code} · ${c.name}`, c.code)));
+      gotCurEl.dataset.main = main();
+    }
+    gotCurEl.value = st.gotCur;
+    gotEl.classList.toggle('privacy-mask', privacyOn());
+    gotEl.inputMode = st.gotCur && money.decimalsFor(st.gotCur) > 0 ? 'decimal' : 'numeric';
+    updateRate();
+  }
+
+  function updateRate() {
+    const gave = money.parseAmount(amountEl.value, money.decimalsFor(main())).minor;
+    const got = st.gotCur ? money.parseAmount(gotEl.value, money.decimalsFor(st.gotCur)).minor : 0;
+    el('rate').textContent = gave > 0 && got > 0
+      ? `${rateLine(gave, got, st.gotCur)}. Not income or an expense: it's the same money in another currency.`
+      : 'Type the two amounts on your receipt. The rate is worked out from them.';
+  }
+
   function updateHint() {
+    const code = amountCode();
     const parsed = money.parseAmount(amountEl.value, decimals());
-    el('hint').textContent = !privacyOn() && parsed.minor ? money.formatMoney(parsed.minor, currencyCode()) : '';
+    let hint = !privacyOn() && parsed.minor ? money.formatMoney(parsed.minor, code) : '';
+    if (code !== main()) {
+      // Spending from cash in another currency: what it counts as, and what will be left.
+      const left = cashNow().byCurrency.get(code)?.left ?? 0;
+      if (privacyOn()) hint = `Counted in ${money.currencyInfo(main()).symbol} at what your ${code} cost.`;
+      else if (parsed.minor > 0 && parsed.minor <= left) {
+        const probe = { id: 'new-entry', type: 'expense', amount: parsed.minor, currency: code, date: st.date, createdAt: '9999', deleted: false };
+        const value = cashNow([probe]).valueOf(probe.id);
+        hint = `≈ ${money.formatMoney(value, main())} at what your ${code} cost · ${money.formatMoney(left - parsed.minor, code)} left after this`;
+      } else hint = `You have ${money.formatMoney(Math.max(0, left), code)} left`;
+    }
+    el('hint').textContent = hint;
     updateCostHint();
+    if (exchanging()) updateRate();
   }
 
   /** Under "Amount payable": what the loan costs, once both amounts make sense. */
@@ -391,7 +487,7 @@ function createTxForm(root, { prefix, mode, tx = null, preset = null, saveLabel 
     const taking = takingLoan();
     const repay = repaying();
     el('loan').hidden = !taking;
-    el('amount-label').textContent = taking ? 'Amount received' : 'Amount';
+    el('amount-label').textContent = taking ? 'Amount received' : exchanging() ? 'You gave' : 'Amount';
     payableEl.classList.toggle('privacy-mask', privacyOn());
     payableEl.inputMode = decimals() === 0 ? 'numeric' : 'decimal';
     payableEl.required = taking && payableRequired();
@@ -453,14 +549,14 @@ function createTxForm(root, { prefix, mode, tx = null, preset = null, saveLabel 
   }
 
   function drawSave() {
-    el('save').textContent = editing ? 'Save changes' : saveLabel || `Save ${st.type}`;
+    el('save').textContent = editing ? 'Save changes' : saveLabel || (exchanging() ? 'Save exchange' : `Save ${st.type}`);
   }
 
-  function drawAll() { drawAmount(); drawGrid(); drawChips(); drawLoan(); drawNote(); drawDate(); drawSave(); }
+  function drawAll() { drawGrid(); drawChips(); drawAmount(); drawLoan(); drawNote(); drawDate(); drawSave(); }
 
   function clearError() {
     errorEl.textContent = '';
-    for (const field of [amountEl, dateEl, noteEl, payableEl, dueEl, pickEl]) field.removeAttribute('aria-invalid');
+    for (const field of [amountEl, dateEl, noteEl, payableEl, dueEl, pickEl, gotEl, gotCurEl]) field.removeAttribute('aria-invalid');
   }
 
   function fail(message, field = null) {
@@ -470,7 +566,7 @@ function createTxForm(root, { prefix, mode, tx = null, preset = null, saveLabel 
 
   function submit() {
     clearError();
-    const code = currencyCode();
+    const code = amountCode();
     const decimals = money.decimalsFor(code);
     const parsed = money.parseAmount(amountEl.value, decimals);
     if (parsed.error) return fail(amountMessage(parsed.error, code, decimals), amountEl);
@@ -491,8 +587,16 @@ function createTxForm(root, { prefix, mode, tx = null, preset = null, saveLabel 
       loan = { payable: payable.minor, dueDate: st.dueDate };
     }
     const loanId = repaying() && st.loanId ? st.loanId : null;
+    let exchange = null;
+    if (exchanging()) {
+      if (!st.gotCur) return fail('Choose the currency you got.', gotCurEl);
+      const gotDecimals = money.decimalsFor(st.gotCur);
+      const got = money.parseAmount(gotEl.value, gotDecimals);
+      if (got.error) return fail(got.error === 'empty' ? 'Enter what you got.' : amountMessage(got.error, st.gotCur, gotDecimals), gotEl);
+      exchange = { amount: got.minor, currency: st.gotCur };
+    }
     try {
-      onSubmit({ type: st.type, amount: parsed.minor, categoryId: st.mainId, subCategoryId: st.subId, date: st.date, note, loan, loanId });
+      onSubmit({ type: st.type, amount: parsed.minor, currency: code, categoryId: st.mainId, subCategoryId: st.subId, date: st.date, note, loan, loanId, exchange });
     } catch (err) {
       if (!isFriendly(err)) throw err;
       return fail(err.message);
@@ -506,10 +610,12 @@ function createTxForm(root, { prefix, mode, tx = null, preset = null, saveLabel 
     Object.assign(st, {
       type: 'expense', mainId: null, subId: null, date: todayStr(), showDate: false, showNote: false,
       dueDate: loans.oneMonthAfter(todayStr()), dueTouched: false, loanId: '',
+      cur: currencyCode(), gotCur: lastBought() || st.gotCur,
     });
     amountEl.value = '';
     noteEl.value = '';
     payableEl.value = '';
+    gotEl.value = '';
     form.querySelector(`input[name="${p('type')}"][value="expense"]`).checked = true;
     clearError();
     drawAll();
@@ -518,20 +624,23 @@ function createTxForm(root, { prefix, mode, tx = null, preset = null, saveLabel 
 
   form.addEventListener('change', (e) => {
     const { name, value } = e.target;
-    if (name === p('type')) { st.type = value; st.mainId = null; st.subId = null; drawGrid(); drawChips(); drawLoan(); drawNote(); drawSave(); }
-    else if (name === p('cat')) { st.mainId = value; st.subId = null; drawChips(); drawLoan(); drawNote(); }
-    else if (name === p('sub')) { st.subId = value; drawLoan(); drawNote(); }
+    if (name === p('type')) { st.type = value; st.mainId = null; st.subId = null; drawGrid(); drawChips(); drawAmount(); drawLoan(); drawNote(); drawSave(); }
+    else if (name === p('cat')) { st.mainId = value; st.subId = null; drawChips(); drawAmount(); drawLoan(); drawNote(); drawSave(); }
+    else if (name === p('sub')) { st.subId = value; drawAmount(); drawLoan(); drawNote(); drawSave(); }
+    else if (name === p('cur')) { st.cur = value; drawAmount(); amountEl.focus(); }
+    else if (e.target === gotCurEl) { st.gotCur = value; drawExchange(); }
     else if (e.target === dateEl) {
       st.date = value;
       if (!st.dueTouched && value) st.dueDate = loans.oneMonthAfter(value);
       drawDate();
       dueEl.value = st.dueDate;
     } else if (e.target === dueEl) { st.dueDate = value; st.dueTouched = true; }
-    else if (e.target === pickEl) st.loanId = value;
+    else if (e.target === pickEl) { st.loanId = value; drawAmount(); }
     clearError();
   });
   form.addEventListener('input', (e) => {
     if (e.target === amountEl) { updateHint(); clearError(); }
+    else if (e.target === gotEl) { updateRate(); clearError(); }
     else if (e.target === payableEl) { updateCostHint(); clearError(); }
   });
   form.addEventListener('click', (e) => {
@@ -561,7 +670,7 @@ function editTransaction(id) {
   if (!tx) return;
   const { dlg } = mountDialog(html`
     <div class="p-5">
-      <h2 id="dlg-title" class="mb-4 text-lg font-semibold">Edit transaction</h2>
+      <h2 id="dlg-title" class="mb-4 text-lg font-semibold">${fx.isExchange(tx) ? 'Edit exchange' : 'Edit transaction'}</h2>
       <div id="edit-root"></div>
     </div>`);
   const form = createTxForm($('#edit-root', dlg), {
@@ -605,6 +714,31 @@ function recordRepayment(loanId) {
   form.focusAmount();
 }
 
+/** A new Currency exchange expense: what was given, and what was got for it. */
+function recordExchange() {
+  const main = store.getCategories().find((m) => m.type === 'expense' && m.subs.some((s) => s.isExchange));
+  const sub = main?.subs.find((s) => s.isExchange);
+  if (!sub) { toast('Currency exchange is missing, so an exchange has nowhere to go.'); return; }
+  const { dlg } = mountDialog(html`
+    <div class="p-5">
+      <h2 id="dlg-title" class="mb-4 text-lg font-semibold">Record exchange</h2>
+      <div id="exchange-root"></div>
+    </div>`);
+  const form = createTxForm($('#exchange-root', dlg), {
+    prefix: 'exchange',
+    mode: 'dialog',
+    preset: { type: 'expense', categoryId: main.id, subCategoryId: sub.id, date: todayStr() },
+    saveLabel: 'Save exchange',
+    onSubmit: (payload) => {
+      const tx = store.addTransaction(payload);
+      dlg.close('saved');
+      toast('Exchange saved', { action: 'Undo', onAction: () => guard(() => store.deleteTransaction(tx.id)) });
+    },
+    onCancel: () => dlg.close(''),
+  });
+  form.focusAmount();
+}
+
 /* ================================================================== */
 /* Month view                                                          */
 /* ================================================================== */
@@ -641,6 +775,62 @@ function openLoansHtml(book) {
     </section>`;
 }
 
+/** Money held in other currencies: what is left, what it cost, where it came from. Not tied to the month shown. */
+function cashHtml(cash) {
+  const held = [...cash.byCurrency.values()].filter((c) => c.left !== 0);
+  if (!held.length) return '';
+  return html`
+    <section class="card" aria-labelledby="h-cash">
+      <div class="flex flex-wrap items-start justify-between gap-3">
+        <h2 id="h-cash" class="card-title">Cash in other currencies</h2>
+        <button type="button" class="btn-secondary" data-act="record-exchange" data-key="record-exchange">Record exchange</button>
+      </div>
+      <div class="divide-y divide-slate-200 dark:divide-slate-800">
+        ${held.map((c) => {
+          const open = c.exchanges.filter((e) => e.used < e.got);
+          const done = c.exchanges.length - open.length;
+          return html`
+          <div class="py-3 first:pt-0 last:pb-0">
+            ${c.left > 0 ? html`
+            <p class="text-2xl font-semibold tabular-nums">${amountHtml(c.left, '', c.code)} <span class="text-base font-normal muted">left</span></p>
+            <p class="text-sm muted">They cost you ${amountHtml(c.leftValue)}. Spending them is counted at that rate.</p>`
+            : html`<p class="font-medium text-rose-700 dark:text-rose-300">${amountHtml(-c.left, '', c.code)} more spent than bought. Record the exchange it came from.</p>`}
+            <ul class="mt-3 space-y-2 border-t border-slate-200 pt-3 text-sm dark:border-slate-800">
+              ${open.map((e, i) => html`
+              <li class="flex flex-wrap justify-between gap-x-3">
+                <span><span class="muted">${fmtShortDate.format(dateFromStr(e.date))} · bought</span> <strong class="tabular-nums">${amountHtml(e.got, '', c.code)}</strong> <span class="muted">for</span> <span class="tabular-nums">${amountHtml(e.gave)}</span></span>
+                <span class="muted">${rateLine(e.gave, e.got, c.code)} · ${amountHtml(e.got - e.used, '', c.code)} left${i === 0 && open.length > 1 ? ' · spent first' : ''}</span>
+              </li>`)}
+              ${done ? html`<li class="muted">${plural(done, 'earlier exchange')} all spent</li>` : ''}
+              <li class="flex flex-wrap justify-between gap-x-3">
+                <span><span class="muted">Spent so far</span> <strong class="tabular-nums">${amountHtml(c.spent, '', c.code)}</strong></span>
+                <span class="muted">counted as ${amountHtml(c.spentValue)} in Expenses</span>
+              </li>
+            </ul>
+          </div>`;
+        })}
+      </div>
+    </section>`;
+}
+
+/** The month's currency bought, per currency: not income or spending, so it gets its own line. */
+function exchangedHtml(list) {
+  const byCode = new Map();
+  for (const t of list) {
+    if (!fx.isExchange(t)) continue;
+    const e = byCode.get(t.exchange.currency) ?? { gave: 0, got: 0 };
+    e.gave += t.amount;
+    e.got += t.exchange.amount;
+    byCode.set(t.exchange.currency, e);
+  }
+  return html`
+    <div class="card col-span-2">
+      <dt class="text-sm font-medium muted">Currency exchange <span class="font-normal">not income or an expense: only what you spend from it counts</span></dt>
+      ${[...byCode].map(([code, e]) => html`
+      <dd class="mt-1 text-lg font-semibold tabular-nums">${amountHtml(e.gave)} <span class="font-normal muted" aria-hidden="true">→</span><span class="sr-only">bought</span> ${amountHtml(e.got, '', code)}</dd>`)}
+    </div>`;
+}
+
 function tileHtml(label, minor, { note = '', wide = false } = {}) {
   return html`
     <div class="card ${wide ? 'col-span-2' : ''}">
@@ -664,20 +854,32 @@ function loanTagHtml(t, book) {
   return '';
 }
 
-function rowHtml(t, cats, book) {
+/** A small line under an exchange or under spending paid in another currency. */
+function fxTagHtml(t, cash) {
+  const tag = (text) => html`<p class="text-xs font-medium text-amber-800 dark:text-amber-300">${text}</p>`;
+  if (fx.isExchange(t)) {
+    return tag(html`Exchange · got ${amountHtml(t.exchange.amount, '', t.exchange.currency)} · ${rateLine(t.amount, t.exchange.amount, t.exchange.currency)}`);
+  }
+  if (cash && fx.isForeign(t, currencyCode())) return tag(html`≈ ${amountHtml(cash.valueOf(t.id))} at what your ${t.currency} cost`);
+  return '';
+}
+
+function rowHtml(t, cats, book, cash) {
   const label = schema.labelFor(cats, t.categoryId, t.subCategoryId);
   const title = label.sub ? `${label.main} › ${label.sub}` : label.main;
   const bucket = schema.bucketOf(cats, t);
-  const tone = { income: 'text-emerald-700 dark:text-emerald-400', savings: 'text-sky-700 dark:text-sky-400' }[bucket] ?? '';
+  const tone = { income: 'text-emerald-700 dark:text-emerald-400', savings: 'text-sky-700 dark:text-sky-400', exchanged: 'muted' }[bucket] ?? '';
+  // An exchange is neither in nor out, so it has no sign; spending in another currency shows that currency.
+  const amount = bucket === 'exchanged' ? amountHtml(t.amount) : amountHtml(t.amount, t.type === 'income' ? '+' : '−', t.currency);
   return html`
     <li class="grid grid-cols-[auto_1fr_auto] items-center gap-x-3 gap-y-0 px-3 py-2 sm:grid-cols-[auto_1fr_auto_auto]">
       <span class="dot" style="--cat: ${label.color}" aria-hidden="true">${label.subEmoji || label.emoji}</span>
       <div class="min-w-0">
         <p class="line-clamp-2 break-words font-medium">${title}</p>
-        ${loanTagHtml(t, book)}
+        ${loanTagHtml(t, book)}${fxTagHtml(t, cash)}
         ${t.note ? html`<p class="line-clamp-2 break-words text-sm muted">${t.note}</p>` : ''}
       </div>
-      <p class="text-right font-semibold tabular-nums ${tone}">${amountHtml(t.amount, t.type === 'income' ? '+' : '−')}</p>
+      <p class="text-right font-semibold tabular-nums ${tone}">${amount}</p>
       <div class="col-span-3 flex justify-end sm:col-span-1">
         <button type="button" class="icon-btn" data-act="edit-tx" data-id="${t.id}" data-key="edit:${t.id}" aria-label="Edit ${title}, ${dayLabel(t.date)}">${icon('pencil')}</button>
         <button type="button" class="icon-btn" data-act="delete-tx" data-id="${t.id}" data-key="del:${t.id}" aria-label="Delete ${title}, ${dayLabel(t.date)}">${icon('trash')}</button>
@@ -693,7 +895,8 @@ function monthHtml() {
 
   const inMonth = live.filter((t) => monthOf(t.date) === ui.month);
   const book = loans.buildLoans(live);
-  const totals = schema.summarize(inMonth, cats, book);
+  const cash = fx.buildCash(live, currencyCode());
+  const totals = schema.summarize(inMonth.map(cash.inMain), cats, book);
 
   const mainChoices = cats.filter((m) => ui.filterType === 'all' || m.type === ui.filterType);
   if (ui.filterMain !== 'all' && !mainChoices.some((m) => m.id === ui.filterMain)) ui.filterMain = 'all';
@@ -706,6 +909,7 @@ function monthHtml() {
   return html`
     <div class="space-y-4">
       ${openLoansHtml(book)}
+      ${cashHtml(cash)}
       <div class="flex items-center justify-between">
         <button type="button" class="icon-btn" data-act="prev-month" data-key="prev" aria-label="Previous month" ${ui.month <= first ? 'disabled' : ''}>${icon('left')}</button>
         <h2 id="h-month" tabindex="-1" class="text-lg font-semibold" aria-live="polite">${fmtMonth.format(dateFromStr(`${ui.month}-01`))}</h2>
@@ -726,6 +930,7 @@ function monthHtml() {
           </dd>
           ${totals.loanCost ? html`<dd class="mt-1 text-sm muted">${amountHtml(totals.loanCost)} of it was the loan's cost, so it's counted in Expenses</dd>` : ''}
         </div>` : ''}
+        ${totals.exchanged ? exchangedHtml(inMonth) : ''}
       </dl>
 
       <div class="grid grid-cols-2 gap-3">
@@ -749,13 +954,13 @@ function monthHtml() {
       </div>
       ${filtered ? html`<p class="text-sm muted" aria-live="polite">Showing ${shown.length} of ${plural(inMonth.length, 'transaction')}. Totals above cover the whole month.</p>` : ''}
 
-      ${shown.length ? dayListHtml(shown, cats, book)
+      ${shown.length ? dayListHtml(shown, cats, book, 3, cash)
       : html`<p class="card text-center muted">${inMonth.length ? 'Nothing matches these filters.' : 'Nothing logged this month yet.'}</p>`}
     </div>`;
 }
 
 /** Transactions (newest first) under a heading per day. `level` is the day headings' level. */
-function dayListHtml(items, cats, book, level = 3) {
+function dayListHtml(items, cats, book, level = 3, cash = null) {
   const days = [];
   for (const t of items) {
     if (days.at(-1)?.date !== t.date) days.push({ date: t.date, items: [] });
@@ -765,7 +970,7 @@ function dayListHtml(items, cats, book, level = 3) {
     <section aria-label="${dayLabel(day.date)}">
       <h${level} class="mb-1 px-1 text-sm font-semibold muted">${dayLabel(day.date)}</h${level}>
       <ul class="divide-y divide-slate-200 overflow-hidden rounded-2xl border border-slate-200 bg-white dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900">
-        ${day.items.map((t) => rowHtml(t, cats, book))}
+        ${day.items.map((t) => rowHtml(t, cats, book, cash))}
       </ul>
     </section>`)}</div>`;
 }
@@ -793,8 +998,10 @@ function searchHtml() {
   const { categories: cats, transactions } = store.getState();
   const live = transactions.filter((t) => !t.deleted);
   const book = loans.buildLoans(live); // all of them, so a repayment's cost share is right
-  const matches = searchTransactions(live, cats, ui.query, money.currencyInfo(currencyCode()).decimals);
-  const totals = schema.summarize(matches, cats, book);
+  const code = currencyCode();
+  const cash = fx.buildCash(live, code); // all of them too, so spending in another currency is valued right
+  const matches = searchTransactions(live, cats, ui.query, money.currencyInfo(code).decimals, code);
+  const totals = schema.summarize(matches.map(cash.inMain), cats, book);
   const monthCount = new Set(matches.map((t) => monthOf(t.date))).size;
 
   const groups = [];
@@ -809,6 +1016,7 @@ function searchHtml() {
     ['Savings & investments', totals.savings],
     ['Borrowed', totals.borrowed],
     ['Repaid', totals.repaid + totals.loanCost, totals.loanCost ? 'incl. cost' : ''],
+    ['Exchanged', totals.exchanged, 'not an expense'],
   ].filter(([, minor]) => minor);
 
   return html`
@@ -824,7 +1032,7 @@ function searchHtml() {
       ${groups.map((g) => html`
         <section aria-labelledby="sm-${g.key}" class="space-y-2">
           <h3 id="sm-${g.key}" class="px-1 font-semibold">${fmtMonth.format(dateFromStr(`${g.key}-01`))}</h3>
-          ${dayListHtml(g.items, cats, book, 4)}
+          ${dayListHtml(g.items, cats, book, 4, cash)}
         </section>`)}
     </div>`;
 }
@@ -873,6 +1081,7 @@ function wireMonth() {
     else if (act === 'next-month') { ui.month = shiftMonth(ui.month, 1); renderMonth(); }
     else if (act === 'edit-tx') editTransaction(id);
     else if (act === 'repay-loan') recordRepayment(id);
+    else if (act === 'record-exchange') recordExchange();
     else if (act === 'delete-tx') {
       // A blocked delete (a loan that still has repayments) shows why instead of "deleted".
       if (!guard(() => { store.deleteTransaction(id); return true; })) return;
@@ -922,8 +1131,10 @@ const wordsSoFar = (tokens) => Math.round(tokens * 0.75);
 
 function insightsData() {
   const { categories: cats, transactions } = store.getState();
-  const live = transactions.filter((t) => !t.deleted);
   const code = currencyCode();
+  // Every figure in the main currency: spending paid in another one counts at what that cash cost.
+  const cash = fx.buildCash(transactions, code);
+  const live = transactions.filter((t) => !t.deleted).map(cash.inMain);
   const facts = insights.computeInsights({ transactions: live, categories: cats, month: ui.month });
   const realFmt = insights.makeFormatter(code);
   const realLines = insights.factLines(facts, realFmt);
@@ -1344,6 +1555,11 @@ async function currencyWarning(from, to, info) {
 }
 
 async function changeCurrencyFlow() {
+  const others = store.otherCurrencies();
+  if (others.length) {
+    await alertDialog('Main currency', `You have money in ${others.join(' and ')} recorded, so the main currency can't change. Delete those entries first.`);
+    return;
+  }
   const current = currencyCode();
   const code = await pickCurrency({ current });
   if (!code || code === current) return;
@@ -2678,7 +2894,8 @@ function wireShell() {
 function saveFromEntry(payload) {
   const tx = store.addTransaction(payload);
   const label = schema.labelFor(store.getCategories(), tx.categoryId, tx.subCategoryId);
-  const what = loans.isLoanEntry(tx) ? 'Loan' : loans.isRepayment(tx) ? 'Repayment' : tx.type === 'income' ? 'Income' : 'Expense';
+  const what = loans.isLoanEntry(tx) ? 'Loan' : loans.isRepayment(tx) ? 'Repayment' : fx.isExchange(tx) ? 'Exchange'
+    : tx.type === 'income' ? 'Income' : 'Expense';
   toast(`${what} saved · ${label.main}${label.sub ? ` › ${label.sub}` : ''}`, {
     action: 'Undo',
     onAction: () => { guard(() => store.deleteTransaction(tx.id)); entryForm.focusAmount(); },

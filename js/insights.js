@@ -19,6 +19,7 @@
 import { formatMoney, currencyInfo } from './money.js';
 import { bucketOf, findMain, summarize } from './schema.js';
 import { buildLoans } from './loans.js';
+import { buildCash } from './fx.js';
 
 /* ================================================================== */
 /* The model — one constant, so swapping it is one edit                */
@@ -101,8 +102,12 @@ const TOP_UNUSUAL = 3;
  * "Unusual": a spending transaction in this month that is MORE than twice the average of the
  * OTHER transactions in the same sub-category (across all months, itself left out so a single
  * huge one can't inflate its own baseline), when there are at least MIN_BASELINE others.
+ *
+ * Every figure is in `currency`, the main one: spending paid in another currency counts at what
+ * that cash cost (fx.js), and currency bought is never spending.
  */
-export function computeInsights({ transactions, categories, month }) {
+export function computeInsights({ transactions: given, categories, month, currency = null }) {
+  const transactions = currency ? given.map(buildCash(given, currency).inMain) : given;
   const live = transactions.filter((t) => !t.deleted);
   const cur = live.filter((t) => monthOf(t.date) === month);
   const prevMonth = shiftMonth(month, -1);

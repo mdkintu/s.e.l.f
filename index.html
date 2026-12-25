@@ -42,6 +42,10 @@
     html.dark .seg-wrap { background: #1e293b; }
     html.dark .seg-face { color: #94a3b8; }
     html.dark .seg input:checked + .seg-face { background: #020617; color: #f1f5f9; }
+    /* The small currency switch beside Amount (UGX | RWF), shown only while other cash is held */
+    .mini { display: inline-grid; grid-auto-flow: column; gap: .2rem; border-radius: .75rem; padding: .2rem; background: #e2e8f0; }
+    .mini .seg-face { min-height: 2.75rem; padding: 0 .9rem; font-size: .875rem; }
+    html.dark .mini { background: #1e293b; }
 
     /* Category tiles and sub-category chips: colour comes from each category's data via --cat */
     .tile, .chip { --cat: #64748b; cursor: pointer; }
