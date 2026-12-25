@@ -1,6 +1,6 @@
 # S.E.L.F System State Summary
 
-**Last Updated:** 2026-12-25 (currency exchange and cash in another currency, deployed; schema version 4)
+**Last Updated:** 2026-12-25 (income received in another currency, built on branch `foreign-income`, not deployed yet; schema version 5)
 
 ## Tech Stack
 - **Language:** Vanilla JavaScript, ES modules, no build step
@@ -37,10 +37,11 @@ Design: `docs/superpowers/specs/2026-12-10-loan-tracking-design.md`
 ✅ Month screen: **Cash in other currencies** card (left, what it cost, each open exchange, spent so far), an Exchanged line under the tiles, RWF rows tagged "≈ USh … at what your RWF cost"  
 ✅ The card is always on Month: with nothing held it says "None held" and offers **Record exchange**, so the first exchange has a way in (before 2026-12-25 it appeared only after one, and the update looked like no change at all)  
 ✅ Leftover francs stay for next time and are spent first at their old rate  
-✅ Refused: spending more francs than you have; foreign income, savings, loan repayments or amounts ≤ 0; deleting or shrinking an exchange below what's been spent from it; changing the main currency while foreign entries exist  
+✅ **Income in RWF** (2026-12-25): Add → Income shows the UGX/RWF switch once the ledger has used RWF. Choosing RWF asks **Counted as (USh)**, prefilled at your latest RWF rate and editable. That value is fixed on the entry (`worth`) and is what Income counts. The francs join the cash at that value and are spent after older francs (FIFO across exchanges and income). Row tag "Counted as USh … · 1 RWF = USh …"  
+✅ Refused: spending more francs than you have; foreign savings, loans, loan repayments or amounts ≤ 0; foreign income without its USh value; deleting or lowering an exchange or a foreign income below the spending that came from it ("RF 15,000 of your RWF spending came from this income"); changing the main currency while foreign entries exist  
 ✅ Search matches a currency code ("rwf") and amounts as entered; Insights and every total are in USh; CSV has `currency`, `amount in UGX` and `got` columns; JSON backups, import and sync keep foreign entries  
-Not built: changing francs back to UGX, RWF income or loans, live exchange rates  
-Design: `docs/superpowers/specs/2026-12-22-currency-exchange-design.md`
+Not built: changing francs back to UGX, RWF loans or refunds, live exchange rates  
+Design: `docs/superpowers/specs/2026-12-22-currency-exchange-design.md`, `docs/superpowers/specs/2026-12-25-foreign-income-design.md`
 
 ### Categories & Organization
 ✅ Hierarchical categories (main + subcategories with emoji, color)  
@@ -74,8 +75,8 @@ Design: `docs/superpowers/specs/2026-12-22-currency-exchange-design.md`
 
 | File | Purpose |
 |------|---------|
-| `js/app.js` | UI, event handlers, forms, dialogs (2936 lines) |
-| `js/store.js` | Data persistence, validation, backup import/export (1294 lines) |
+| `js/app.js` | UI, event handlers, forms, dialogs (3028 lines) |
+| `js/store.js` | Data persistence, validation, backup import/export (1333 lines) |
 | `js/schema.js` | Category tree, move/add/remove categories (484 lines) |
 | `js/money.js` | Amount parsing, formatting, currency handling (189 lines) |
 | `js/insights.js` | Analytics, trends, unusual detection, AI prompt (790 lines) |
@@ -89,7 +90,7 @@ Design: `docs/superpowers/specs/2026-12-22-currency-exchange-design.md`
 | `js/ai-worker.js` | On-device AI model, with its own network guard |
 | `index.html` | Page structure, CSP meta tag, Tailwind styles (176 lines) |
 | `.htaccess`, `_headers`, `vercel.json` | Per-worker CSP headers (Namecheap/LiteSpeed, Netlify, Vercel); `tests/headers.test.mjs` keeps them identical. `.htaccess` also sends `Cache-Control: no-cache` for html/js/mjs/wasm |
-| `tests/*.test.mjs` | 237 Node tests, all passing: logic, crypto, insights, sync, SQL, loans, search, fx, headers |
+| `tests/*.test.mjs` | 253 Node tests, all passing: logic, crypto, insights, sync, SQL, loans, search, fx, headers |
 
 ## Recent Changes (2026-09-21 to 22)
 
@@ -123,7 +124,7 @@ Design: `docs/superpowers/specs/2026-12-22-currency-exchange-design.md`
 
 ### Low Priority (Nice-to-Have)
 7. Cloud sync: code, unit tests and SQL tests exist; still needs an end-to-end test against the live Supabase project
-8. ~~Multiple currencies in one ledger~~ Built 2026-12-24 as currency exchange (see above). Still open: changing leftover francs back to UGX
+8. ~~Multiple currencies in one ledger~~ Built 2026-12-24 as currency exchange, plus income in another currency on 2026-12-25 (see above). Still open: changing leftover francs back to UGX
 9. Tax report generation
 10. Investment tracking (buy/sell/dividend)
 
@@ -144,7 +145,7 @@ Design: `docs/superpowers/specs/2026-12-22-currency-exchange-design.md`
 - **Last Deploy:** 2026-12-25 00:49 GMT, commit `14c1eec` (`js/app.js`: Cash card always shown). Every live JS file and `index.html` match the repo (checked byte for byte).
 - **Before that:** 2026-12-25 00:24 GMT, commit `f6f93df` (currency exchange: new `js/fx.js`; `js/schema.js`, `js/store.js`, `js/insights.js`, `js/search.js`, `js/backup.js`, `index.html`, `js/app.js`). Every live JS file and `index.html` match the repo (checked byte for byte); `Cache-Control: no-cache` on the page; worker CSP header on.
 - **Earlier:** 2026-12-17, commit `35d34f3` (Repaid shows the whole payment; loan card shows what's paid)
-- **Changed since then, upload next:** nothing
+- **Changed since then, upload next** (branch `foreign-income`, in this order): `js/fx.js`, `js/store.js`, `js/search.js`, `js/backup.js`, then `js/app.js` last
 - **Once, after the 2026-12-25 deploy:** Settings → Currency. If it says RWF, change it back to UGX with "Relabel only" (lossless: both have no decimals) before recording an exchange
 - **Deploy tips:**
   - Upload a new module (e.g. `js/loans.js`) before the files that import it, and `js/app.js` last.
