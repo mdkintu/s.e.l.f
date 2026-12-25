@@ -35,6 +35,7 @@ Design: `docs/superpowers/specs/2026-12-10-loan-tracking-design.md`
 ✅ An exchange is not income or spending (`bucketOf()` → `'exchanged'`, not in `net`)  
 ✅ Once you hold francs, an expense can be entered in RWF (switch beside Amount; UGX is the default every time). It counts in USh at what those francs cost, oldest exchange first, exact to the shilling (`js/fx.js` `buildCash()` → `inMain()`)  
 ✅ Month screen: **Cash in other currencies** card (left, what it cost, each open exchange, spent so far), an Exchanged line under the tiles, RWF rows tagged "≈ USh … at what your RWF cost"  
+✅ The card is always on Month: with nothing held it says "None held" and offers **Record exchange**, so the first exchange has a way in (before 2026-12-25 it appeared only after one, and the update looked like no change at all)  
 ✅ Leftover francs stay for next time and are spent first at their old rate  
 ✅ Refused: spending more francs than you have; foreign income, savings, loan repayments or amounts ≤ 0; deleting or shrinking an exchange below what's been spent from it; changing the main currency while foreign entries exist  
 ✅ Search matches a currency code ("rwf") and amounts as entered; Insights and every total are in USh; CSV has `currency`, `amount in UGX` and `got` columns; JSON backups, import and sync keep foreign entries  
@@ -142,7 +143,7 @@ Design: `docs/superpowers/specs/2026-12-22-currency-exchange-design.md`
 - **Check headers after upload:** `curl -sI https://self.tergym.com/js/sync-worker.js | grep -i content-security-policy` (on since 2026-12-11)
 - **Last Deploy:** 2026-12-25, commit `f6f93df` (currency exchange: new `js/fx.js`; `js/schema.js`, `js/store.js`, `js/insights.js`, `js/search.js`, `js/backup.js`, `index.html`, `js/app.js`). Every live JS file and `index.html` match the repo (checked byte for byte); `Cache-Control: no-cache` on the page; worker CSP header on.
 - **Previous:** 2026-12-17, commit `35d34f3` (Repaid shows the whole payment; loan card shows what's paid)
-- **Changed since then, upload next:** nothing (later commits touch only tests and docs)
+- **Changed since then, upload next:** `js/app.js` (Cash card always shown)
 - **Once, after the 2026-12-25 deploy:** Settings → Currency. If it says RWF, change it back to UGX with "Relabel only" (lossless: both have no decimals) before recording an exchange
 - **Deploy tips:**
   - Upload a new module (e.g. `js/loans.js`) before the files that import it, and `js/app.js` last.

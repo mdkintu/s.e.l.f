@@ -775,10 +775,22 @@ function openLoansHtml(book) {
     </section>`;
 }
 
-/** Money held in other currencies: what is left, what it cost, where it came from. Not tied to the month shown. */
+/**
+ * Money held in other currencies: what is left, what it cost, where it came from. Not tied to the
+ * month shown. Always on screen, so the first exchange has a way in even when none is held.
+ */
 function cashHtml(cash) {
   const held = [...cash.byCurrency.values()].filter((c) => c.left !== 0);
-  if (!held.length) return '';
+  if (!held.length) {
+    return html`
+      <section class="card" aria-labelledby="h-cash">
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <h2 id="h-cash" class="card-title">Cash in other currencies</h2>
+          <button type="button" class="btn-secondary" data-act="record-exchange" data-key="record-exchange">Record exchange</button>
+        </div>
+        <p class="text-sm muted">None held. When you change money into another currency, record the exchange here, then spend from it.</p>
+      </section>`;
+  }
   return html`
     <section class="card" aria-labelledby="h-cash">
       <div class="flex flex-wrap items-start justify-between gap-3">
