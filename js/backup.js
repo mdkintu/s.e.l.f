@@ -17,7 +17,8 @@ const csvCell = (text) => (/[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}
  * CSV of every non-deleted transaction, oldest first: date, type, main category, sub-category,
  * amount, currency, amount in the main currency, got, note. Amounts are plain decimals
  * ("1250.00", "50000"), with no symbol or separators. "amount in <main>" is what the totals count:
- * spending paid in another currency at what that cash cost, and blank for an exchange (type
+ * spending paid in another currency at what that cash cost, income received in one at what it
+ * counted as on the day, and blank for an exchange (type
  * Exchange), which is neither income nor spending; its "got" says what it bought ("100000 RWF").
  */
 export function buildCsv({ categories, transactions, settings }) {

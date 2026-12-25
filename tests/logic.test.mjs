@@ -733,10 +733,9 @@ test('exchange: spending more than is left is refused, saying what is left', () 
   assert.throws(() => spendRwf('Food', 'Groceries', 1), /You have no RWF left\. Record the exchange first\./);
 });
 
-test('exchange: only spending above zero can be in another currency', () => {
+test('exchange: savings, repayments and amounts at or below zero stay in the main currency', () => {
   fresh();
   buyRwf(350_000, 100_000);
-  assert.throws(() => add('Employment Income', 'Bonuses', 5_000, { currency: 'RWF' }), /Only spending can be in RWF\. Income stays in USh\./);
   assert.throws(() => spendRwf('Savings & Investments', 'Savings Accounts', 5_000), /Savings stay in USh\. Only spending can be in RWF\./);
   assert.throws(() => spendRwf('Food', 'Dining Out', -500), /An amount in RWF must be above zero\./);
   const loan = takeLoan(100_000, 110_000);
@@ -755,11 +754,11 @@ test('exchange: one whose francs are spent cannot be deleted, shrunk or recatego
   fresh();
   const ex = buyRwf(350_000, 100_000);
   const lunch = spendRwf('Food', 'Dining Out', 13_000);
-  assert.throws(() => store.deleteTransaction(ex.id), /RF\s13,000 of the RWF bought is already spent\. Delete those expenses first\./);
+  assert.throws(() => store.deleteTransaction(ex.id), /RF\s13,000 of your RWF spending came from this exchange\. Delete those expenses first\./);
   assert.throws(() => store.updateTransaction(ex.id, { exchange: { amount: 10_000, currency: 'RWF' } }),
-    /RF\s13,000 of the RWF bought is already spent, so this exchange can't get less than RF\s13,000\./);
+    /RF\s13,000 of your RWF spending came from this exchange, so it can't get less than RF\s13,000\./);
   store.updateTransaction(ex.id, { exchange: { amount: 13_000, currency: 'RWF' } });
-  assert.throws(() => store.updateTransaction(ex.id, { subCategoryId: subOf('Other Expenses', 'Fees').id, exchange: null }), /already spent/);
+  assert.throws(() => store.updateTransaction(ex.id, { subCategoryId: subOf('Other Expenses', 'Fees').id, exchange: null }), /came from this exchange/);
   store.deleteTransaction(lunch.id);
   store.deleteTransaction(ex.id);
   assert.equal(store.getTransactions().filter((t) => !t.deleted).length, 0);
@@ -813,7 +812,7 @@ test('exchange: version 3 data gets the Currency exchange sub-category', () => {
   assert.deepEqual(store.migrate({ schemaVersion: 3, transactions: [] }).categories, undefined, 'no tree, nothing to add');
 });
 
-test('exchange: a backup keeps a foreign expense, skips foreign income', () => {
+test('exchange: a backup keeps a foreign expense, skips foreign income with nothing it counts as', () => {
   fresh();
   buyRwf(350_000, 100_000);
   const lunch = spendRwf('Food', 'Dining Out', 5_000);
@@ -831,4 +830,98 @@ test('exchange: the CSV says what each line counted as, and what an exchange got
   const lines = buildCsv(store.getState()).slice(1).split('\r\n');
   assert.equal(lines[1], '2026-09-18,Exchange,Other Expenses,Currency exchange,350000,UGX,,100000 RWF,');
   assert.equal(lines[2], '2026-09-20,Expense,Food,Dining Out,5000,RWF,17500,,Lunch');
+});
+
+/* ---------------------------------------------------------------- income received in another currency */
+
+const earnRwf = (amount, worth, extra = {}) =>
+  add('Employment Income', 'Bonuses', amount, { currency: 'RWF', worth, date: '2026-09-28', ...extra });
+
+test('foreign income: counts at what it was worth on the day, and joins the cash after older francs', () => {
+  fresh();
+  buyRwf(350_000, 100_000);
+  spendRwf('Food', 'Groceries', 95_000);
+  const pay = earnRwf(50_000, 180_000);
+  assert.deepEqual([pay.type, pay.currency, pay.amount, pay.worth], ['income', 'RWF', 50_000, 180_000]);
+  assert.equal(schema.bucketOf(store.getCategories(), pay), 'income');
+  assert.throws(() => spendRwf('Food', 'Dining Out', 55_001, { date: '2026-09-29' }), /more than the RF\s55,000 you have left/);
+  const later = spendRwf('Food', 'Dining Out', 20_000, { date: '2026-09-29' });
+  const cash = fx.buildCash(store.getTransactions(), 'UGX');
+  assert.equal(cash.valueOf(later.id), 71_500, 'RF 5,000 old francs at 3.5, then RF 15,000 of the pay at 3.6');
+  assert.equal(cash.byCurrency.get('RWF').left, 35_000);
+  const t = cashTotals();
+  assert.deepEqual([t.income, t.spending, t.exchanged, t.net], [180_000, 404_000, 350_000, -224_000]);
+});
+
+test('foreign income: refused at or below zero, as a loan, or without what it counts as', () => {
+  fresh();
+  assert.throws(() => add('Employment Income', 'Bonuses', 5_000, { currency: 'RWF' }), /Enter what this income counts as in USh\./);
+  assert.throws(() => earnRwf(5_000, 0), /what it counts as must be a whole number above zero/);
+  assert.throws(() => earnRwf(5_000, 17.5), /what it counts as must be a whole number above zero/);
+  assert.throws(() => earnRwf(-500, 1_750), /An amount in RWF must be above zero\./);
+  assert.throws(() => add('Other Income', 'Loans', 50_000, { currency: 'RWF', worth: 175_000, loan: { payable: 55_000, dueDate: '2026-10-15' } }), /A loan stays in USh\./);
+  assert.throws(() => add('Other Income', 'Loans', 50_000, { currency: 'RWF', worth: 175_000 }), /A loan stays in USh\./);
+  assert.throws(() => add('Employment Income', 'Bonuses', 5_000, { worth: 5_000 }), /Only income in another currency has a counted-as value\./);
+  assert.throws(() => spendRwf('Food', 'Dining Out', 5_000, { worth: 17_500 }), /only income can have a counted-as value/);
+  assert.equal(store.getTransactions().length, 0);
+});
+
+test('foreign income: one whose francs are spent cannot be deleted or lowered', () => {
+  fresh();
+  const pay = earnRwf(50_000, 175_000);
+  const lunch = spendRwf('Food', 'Dining Out', 30_000, { date: '2026-09-29' });
+  assert.throws(() => store.deleteTransaction(pay.id), /RF\s30,000 of your RWF spending came from this income\. Delete those expenses first\./);
+  assert.throws(() => store.updateTransaction(pay.id, { amount: 29_999 }),
+    /RF\s30,000 of your RWF spending came from this income, so it can't be less than RF\s30,000\./);
+  assert.throws(() => store.updateTransaction(pay.id, { currency: 'UGX', worth: null }), /came from this income/);
+  store.updateTransaction(pay.id, { amount: 30_000, worth: 105_000 });
+  assert.equal(fx.buildCash(store.getTransactions(), 'UGX').valueOf(lunch.id), 105_000, 'what was spent from it follows its new value');
+  store.deleteTransaction(lunch.id);
+  store.deleteTransaction(pay.id);
+  assert.equal(store.getTransactions().filter((t) => !t.deleted).length, 0);
+});
+
+test('foreign income: survives a reload and a backup round trip, and the CSV says what it counted as', () => {
+  fresh();
+  earnRwf(50_000, 175_000, { note: 'Consulting' });
+  spendRwf('Food', 'Dining Out', 5_000, { date: '2026-09-29' });
+  const before = cashTotals();
+  store.init();
+  assert.equal(store.getTransactions().length, 2, 'nothing skipped as "different currency"');
+  const parsed = store.parseBackup(JSON.stringify(store.exportBackup()));
+  assert.equal(parsed.skipped.length, 0);
+  store.applyImport(parsed, 'replace');
+  assert.deepEqual(cashTotals(), before);
+  assert.equal(store.getTransactions().find((t) => t.type === 'income').worth, 175_000);
+  const lines = buildCsv(store.getState()).slice(1).split('\r\n');
+  assert.equal(lines[1], '2026-09-28,Income,Employment Income,Bonuses,50000,RWF,175000,,Consulting');
+  assert.equal(lines[2], '2026-09-29,Expense,Food,Dining Out,5000,RWF,17500,,');
+});
+
+test('foreign income: the main currency cannot change while it is recorded', () => {
+  fresh();
+  earnRwf(50_000, 175_000);
+  assert.deepEqual(store.otherCurrencies(), ['RWF']);
+  assert.throws(() => store.changeCurrency('USD'), /RWF/);
+  assert.equal(store.getSettings().currency, 'UGX');
+});
+
+test('foreign income: version 4 data moves to version 5 unchanged', () => {
+  assert.equal(store.SCHEMA_VERSION, 5);
+  const doc = { schemaVersion: 4, settings: { currency: 'UGX' }, categories: schema.defaultCategories(), transactions: [] };
+  const migrated = store.migrate(doc);
+  assert.equal(migrated.schemaVersion, 5);
+  assert.deepEqual(migrated.categories, doc.categories);
+  assert.deepEqual(migrated.transactions, []);
+});
+
+test('foreign income: with an exchange too, a refusal names only the spending that needs the entry', () => {
+  fresh();
+  const ex = buyRwf(350_000, 100_000);
+  const pay = earnRwf(50_000, 175_000);
+  spendRwf('Food', 'Groceries', 115_000, { date: '2026-09-29' });
+  assert.throws(() => store.deleteTransaction(pay.id), /RF\s15,000 of your RWF spending came from this income\./);
+  assert.throws(() => store.deleteTransaction(ex.id), /RF\s65,000 of your RWF spending came from this exchange\./);
+  assert.throws(() => store.updateTransaction(pay.id, { amount: 14_999 }), /so it can't be less than RF\s15,000\./);
+  store.updateTransaction(pay.id, { amount: 15_000, worth: 52_500 });
 });

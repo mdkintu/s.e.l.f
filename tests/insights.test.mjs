@@ -802,3 +802,14 @@ test('insights: an exchange is never spending, and a franc expense counts at wha
   assert.equal(facts.totals.exchanged, 350_000);
   assert.deepEqual(facts.byMain.map((c) => [c.name, c.amount]), [['Food', 17_500]], 'Other Expenses is not where the money went');
 });
+
+test('insights: income received in another currency counts at what it was worth on the day', () => {
+  const list = [
+    tx('income', 1_000_000, 'Employment Income', 'Salary / Wages', '2026-09-01'),
+    tx('income', 50_000, 'Employment Income', 'Bonuses', '2026-09-10', { currency: 'RWF', worth: 175_000 }),
+    tx('expense', 10_000, 'Food', 'Dining Out', '2026-09-20', { currency: 'RWF' }),
+  ];
+  const facts = ins.computeInsights({ transactions: list, categories: cats, month: SEP, currency: 'UGX' });
+  assert.equal(facts.totals.income, 1_175_000);
+  assert.equal(facts.totals.spending, 35_000, 'RF 10,000 of the pay, at 3.5');
+});

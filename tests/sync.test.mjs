@@ -354,6 +354,33 @@ test('an edit on one device reaches the other', async () => {
   assert.equal(laptop.use(() => laptop.store.getTransactions()[0].amount), 65_000);
 });
 
+test('money in another currency travels: an income received in it and an expense paid from it', async () => {
+  const server = makeServer();
+  const laptop = await makeDevice('fx-laptop');
+  const phone = await makeDevice('fx-phone');
+  const pay = laptop.use(() => {
+    const m = laptop.main('Employment Income');
+    return laptop.store.addTransaction({
+      type: 'income', amount: 50_000, currency: 'RWF', worth: 175_000, categoryId: m.id,
+      subCategoryId: m.subs.find((x) => x.name === 'Bonuses').id, date: '2026-09-15', note: '',
+    });
+  });
+  const lunch = laptop.use(() => {
+    const m = laptop.main('Food');
+    return laptop.store.addTransaction({
+      type: 'expense', amount: 10_000, currency: 'RWF', categoryId: m.id,
+      subCategoryId: m.subs.find((x) => x.name === 'Dining Out').id, date: '2026-09-16', note: '',
+    });
+  });
+  await ready(laptop, server);
+  const { sync: phoneSync, result } = await ready(phone, server, { passphrase: 'phone passphrase fx' });
+  await phone.useAsync(() => phoneSync.adoptKey(PASS, result.keyInfo));
+
+  const onPhone = phone.use(() => phone.store.getTransactions());
+  assert.deepEqual(onPhone.map((t) => [t.id, t.currency, t.amount, t.worth]).sort(),
+    [[pay.id, 'RWF', 50_000, 175_000], [lunch.id, 'RWF', 10_000, undefined]].sort(), 'neither is dropped as a different currency');
+});
+
 test('a soft delete travels, and so does undoing it', async () => {
   const server = makeServer();
   const laptop = await makeDevice('del-laptop');

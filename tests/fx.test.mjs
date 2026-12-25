@@ -147,3 +147,66 @@ test('rateText: what one unit got cost, up to 4 decimals, with no grouping', () 
   assert.equal(fx.rateText(370000, 10000, 0, 2), '3700', 'USD 100.00 is 10000 minor units');
   assert.equal(fx.rateText(2, 3), '0.6667');
 });
+
+/* ---------------------------------------------------------------- income received in another currency */
+
+/** Received `amount` RWF, counted as `worth` UGX on the day. */
+function income(amount, worth, date = '2026-12-28', extra = {}) {
+  return {
+    id: nextId(), type: 'income', amount, currency: 'RWF', categoryId: 'inc.employment', subCategoryId: 'inc.employment.bonuses',
+    date, note: '', createdAt: stamp(3), updatedAt: stamp(3), deleted: false, worth, ...extra,
+  };
+}
+
+test('foreign income is recognised by its currency and its counted-as value, and is not spending', () => {
+  const pay = income(50000, 175000);
+  assert.equal(fx.isForeignIncome(pay, 'UGX'), true);
+  assert.equal(fx.isForeign(pay, 'UGX'), false, 'income is not spending paid from that cash');
+  assert.equal(fx.isForeignIncome(spend(5000), 'UGX'), false);
+  assert.equal(fx.isForeignIncome({ ...pay, currency: 'UGX' }, 'UGX'), false, 'income in the main currency');
+});
+
+test('foreign income adds to the cash at its own value, and is spent after older francs', () => {
+  const e = exchange(350000, 100000, '2026-12-18');
+  const first = spend(95000, '2026-12-20');
+  const pay = income(50000, 180000, '2026-12-28'); // 3.6 on the day
+  const later = spend(20000, '2026-12-29');
+  const cash = fx.buildCash([later, pay, first, e], 'UGX');
+  const rwf = cash.byCurrency.get('RWF');
+  assert.equal(cash.valueOf(first.id), 332500);
+  assert.equal(cash.valueOf(later.id), 71500, 'RF 5,000 old francs at 3.5, then RF 15,000 of the pay at 3.6');
+  assert.deepEqual([rwf.got, rwf.gave, rwf.spent, rwf.left], [150000, 530000, 115000, 35000]);
+  assert.equal(rwf.leftValue, 126000, 'RF 35,000 of the pay, at 3.6');
+  assert.deepEqual(rwf.exchanges.map((x) => [x.kind, x.got, x.gave, x.used]), [['exchange', 100000, 350000, 100000], ['income', 50000, 180000, 15000]]);
+});
+
+test('foreign income received before an exchange is spent first', () => {
+  const pay = income(10000, 36000, '2026-12-10');
+  const e = exchange(350000, 100000, '2026-12-18');
+  const lunch = spend(12000, '2026-12-20');
+  const cash = fx.buildCash([e, lunch, pay], 'UGX');
+  assert.equal(cash.valueOf(lunch.id), 43000, 'all RF 10,000 of the pay (USh 36,000), then RF 2,000 at 3.5');
+});
+
+test('foreign income alone is cash to spend, with no exchange at all', () => {
+  const pay = income(50000, 175000);
+  const lunch = spend(10000, '2026-12-29');
+  const cash = fx.buildCash([pay, lunch], 'UGX');
+  assert.equal(cash.valueOf(lunch.id), 35000);
+  assert.equal(cash.byCurrency.get('RWF').left, 40000);
+});
+
+test('inMain counts foreign income at its stored value', () => {
+  const pay = income(50000, 175000);
+  const cash = fx.buildCash([pay], 'UGX');
+  assert.deepEqual(cash.inMain(pay), { ...pay, amount: 175000, currency: 'UGX' });
+  assert.equal(pay.amount, 50000, 'the original is not changed');
+  assert.equal(cash.valueOf(pay.id), 175000);
+});
+
+test('valueAt: what an amount is worth at a rate given as two amounts, rounded half up', () => {
+  assert.equal(fx.valueAt(50000, 350000, 100000), 175000);
+  assert.equal(fx.valueAt(1, 1000, 3), 333, '333.33 rounds down');
+  assert.equal(fx.valueAt(2, 1000, 3), 667, '666.67 rounds up');
+  assert.equal(fx.valueAt(1, 1, 2), 1, 'a half rounds up');
+});

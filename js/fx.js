@@ -3,14 +3,18 @@
 // An EXCHANGE is an expense in "Other Expenses › Currency exchange" carrying
 // `exchange: { amount, currency }`: its `amount` (in the main currency) is what was given,
 // `exchange.amount` is what was got. A FOREIGN expense is an expense whose `currency` is not the
-// main currency: spending paid from that cash.
+// main currency: spending paid from that cash. A FOREIGN INCOME is income received in another
+// currency, carrying `worth`: what it counted as in the main currency on the day it came in.
 //
 // The standard accounting treatment:
 //   • an exchange is not income or spending: money moves between your own pockets at what it cost;
-//   • a foreign expense counts in the main currency at what those units cost, oldest exchange
-//     first (FIFO), so a later trip spends the francs left from the last one first, at their rate;
+//   • foreign income counts in the main currency at its rate on the day it was received (`worth`,
+//     fixed when saved), and the units received join the cash at that value;
+//   • a foreign expense counts in the main currency at what those units cost or were worth, oldest
+//     first (FIFO) across exchanges and income, so a later trip spends the francs left from the
+//     last one first, at their rate;
 //   • what is left is still yours, worth what it cost.
-// The rate is never stored: it is always gave / got.
+// The rate is never stored: it is always gave / got, or worth / amount.
 //
 // Pure: no DOM, no storage. Integer minor units throughout. The main-currency value of the first
 // k units got in an exchange is round(k × gave / got), half up, in BigInt; each expense gets the
@@ -20,10 +24,16 @@
 export const isExchange = (t) => t?.type === 'expense' && t.exchange != null;
 
 /** True for spending paid in a currency other than the main one. */
-export const isForeign = (t, main) => t != null && !isExchange(t) && t.currency !== main;
+export const isForeign = (t, main) => t?.type === 'expense' && !isExchange(t) && t.currency !== main;
+
+/** True for income received in a currency other than the main one, with what it counted as. */
+export const isForeignIncome = (t, main) => t?.type === 'income' && t.currency !== main && t.worth != null;
 
 /** Main-currency value of the first `k` units of an exchange that gave `gave` for `got`. */
 const valueOfFirst = (k, gave, got) => Number((2n * BigInt(k) * BigInt(gave) + BigInt(got)) / (2n * BigInt(got)));
+
+/** What `amount` units are worth at the rate `gave` for `got`, rounded half up: e.g. a suggestion. */
+export const valueAt = (amount, gave, got) => valueOfFirst(amount, gave, got);
 
 const byWhenLogged = (a, b) => a.date.localeCompare(b.date) || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id);
 
@@ -32,12 +42,13 @@ const byWhenLogged = (a, b) => a.date.localeCompare(b.date) || a.createdAt.local
  *
  * → {
  *     byCurrency: Map of code → { code, got, gave, spent, spentValue, left, leftValue, exchanges },
- *     valueOf(id): a foreign expense's value in the main currency (0 if unknown),
+ *     valueOf(id): a foreign expense's or income's value in the main currency (0 if unknown),
  *     inMain(t):   t with `amount`/`currency` in the main currency if it is foreign, else t itself,
  *   }
  * got/spent/left are in that currency; gave/spentValue/leftValue in the main one. `left` is below 0
- * only when more was spent than bought (sync or import): the rest is valued at the latest rate,
- * or at 0 when there is no exchange at all. exchanges: [{ id, tx, date, gave, got, used }], FIFO.
+ * only when more was spent than came in (sync or import): the rest is valued at the latest rate,
+ * or at 0 when there is no source at all. exchanges: every source of that cash, oldest first —
+ * [{ kind: 'exchange' | 'income', id, tx, date, gave, got, used }]; for income, gave is its worth.
  */
 export function buildCash(transactions, main) {
   const live = transactions.filter((t) => !t.deleted);
@@ -50,11 +61,17 @@ export function buildCash(transactions, main) {
     return byCurrency.get(code);
   };
 
-  for (const t of live.filter(isExchange).sort(byWhenLogged)) {
-    const c = entry(t.exchange.currency);
-    c.got += t.exchange.amount;
-    c.gave += t.amount;
-    c.exchanges.push({ id: t.id, tx: t, date: t.date, gave: t.amount, got: t.exchange.amount, used: 0 });
+  const sources = live.filter((t) => isExchange(t) || isForeignIncome(t, main)).sort(byWhenLogged);
+  for (const t of sources) {
+    const exchange = isExchange(t);
+    const code = exchange ? t.exchange.currency : t.currency;
+    const got = exchange ? t.exchange.amount : t.amount;
+    const gave = exchange ? t.amount : t.worth;
+    const c = entry(code);
+    c.got += got;
+    c.gave += gave;
+    c.exchanges.push({ kind: exchange ? 'exchange' : 'income', id: t.id, tx: t, date: t.date, gave, got, used: 0 });
+    if (!exchange) values.set(t.id, gave);
   }
 
   for (const t of live.filter((x) => isForeign(x, main)).sort(byWhenLogged)) {
@@ -85,7 +102,7 @@ export function buildCash(transactions, main) {
   return {
     byCurrency,
     valueOf: (id) => values.get(id) ?? 0,
-    inMain: (t) => (isForeign(t, main) ? { ...t, amount: values.get(t.id) ?? 0, currency: main } : t),
+    inMain: (t) => (isForeign(t, main) || isForeignIncome(t, main) ? { ...t, amount: values.get(t.id) ?? 0, currency: main } : t),
   };
 }
 

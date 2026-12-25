@@ -136,3 +136,11 @@ test('an exchange is found by what it got as well as what it gave', () => {
   assert.deepEqual(findIn([bought], '100,000'), [bought.id]);
   assert.deepEqual(findIn([bought], '350000'), [bought.id]);
 });
+
+test('income in another currency is found by its code, by what was received, and by what it counted as', () => {
+  const pay = tx({ type: 'income', amount: 50_000, currency: 'RWF', worth: 175_000, categoryId: 'inc.employment', subCategoryId: 'inc.employment.bonuses' });
+  const other = tx({ type: 'income', amount: 7_000, categoryId: 'inc.employment', subCategoryId: 'inc.employment.bonuses' });
+  assert.deepEqual(findIn([pay, other], 'rwf'), [pay.id]);
+  assert.deepEqual(findIn([pay, other], '50,000'), [pay.id]);
+  assert.deepEqual(findIn([pay, other], '175000'), [pay.id]);
+});

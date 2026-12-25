@@ -6,7 +6,8 @@
 // amount exactly (ignoring the sign, so a refund is found by its size). Numbers still match
 // note text too: "2024" finds "invoice 2024-17". Amounts are read in each entry's own currency.
 // An entry in another currency is also found by that currency's code ("rwf"), and so is an
-// exchange that bought it, which is found by what it got as well as what it gave.
+// exchange that bought it, which is found by what it got as well as what it gave. Income received
+// in another currency is found by what it counted as in the main currency, too.
 
 import { labelFor } from './schema.js';
 import { parseAmount, decimalsFor } from './money.js';
@@ -58,7 +59,10 @@ export function searchTransactions(transactions, cats, query, decimals, main = n
       const size = Math.abs(t.amount);
       const amounts = amountsIn(placesOf(t.currency));
       const got = t.exchange ? amountsIn(placesOf(t.exchange.currency)) : null;
-      return words.every((w, i) => text.includes(w) || amounts[i] === size || (got !== null && got[i] === t.exchange.amount));
+      // Income received in another currency is also found by what it counted as, in the main one.
+      const worth = t.worth != null ? amountsIn(decimals) : null;
+      return words.every((w, i) => text.includes(w) || amounts[i] === size
+        || (got !== null && got[i] === t.exchange.amount) || (worth !== null && worth[i] === t.worth));
     })
     .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt));
 }
