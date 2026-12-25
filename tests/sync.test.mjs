@@ -169,9 +169,19 @@ test('the server only ever receives ciphertext', async () => {
   device.add(987_654_321, { note: NOTE });
   await ready(device, server);
 
-  const dump = server.dump();
+  // iv, ciphertext and salt are random-looking base64, and a short word like "UGX" turns up in
+  // that text by pure chance (about 1 run in 60). So each secret is looked for in every other
+  // field as written, and in those three as the bytes they decode to: that also catches plain
+  // data that was only base64-encoded, never encrypted.
+  const OPAQUE = ['iv', 'ciphertext', 'salt'];
+  const rows = [...server.rows.values()];
+  const readable = JSON.stringify(rows.map((r) => Object.fromEntries(Object.entries(r).filter(([k]) => !OPAQUE.includes(k)))));
+  const decoded = rows.flatMap((r) => OPAQUE.map((k) => Buffer.from(r[k] ?? '', 'base64').toString('latin1'))).join('\n');
   for (const secret of [NOTE, '987654321', 'Groceries', 'exp.food', 'UGX', PASS, 'amount', 'categoryId']) {
-    assert.equal(dump.includes(secret), false, `"${secret}" must not be readable on the server`);
+    assert.equal(readable.includes(secret), false, `"${secret}" must not be readable on the server`);
+    // Plain JSON would quote a short code ("UGX"); the quotes keep a chance match in random bytes out of reach.
+    const needle = secret.length < 6 ? `"${secret}"` : secret;
+    assert.equal(decoded.includes(needle), false, `"${secret}" must not be hidden in what the server stores`);
   }
   const kinds = [...server.rows.values()].map((r) => r.kind).sort();
   assert.deepEqual(kinds, ['keyinfo', 'schema', 'settings', 'transaction']);

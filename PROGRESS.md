@@ -135,7 +135,6 @@ Design: `docs/superpowers/specs/2026-12-22-currency-exchange-design.md`
 | A device still running the old app drops loan details if it edits a loan entry | Deployed 2026-12-11 | Hard-refresh every device; check Loans shows "Amount payable" |
 | A device still running the old app shows a currency exchange as an ordinary expense (e.g. USh 350,000) and drops the RWF details if it edits one; its RWF expenses aren't loaded there | After the next deploy | Hard-refresh every device; check Add shows a "You got" box for Other Expenses → Currency exchange |
 | An old-app device that pushes its category tree (after a category edit there) drops the Currency exchange flag, or the sub-category itself if that device never had it. Exchanges already recorded still count right (they are known by their "got" amount); recording or editing one is then refused | After the next deploy | Update every device before editing categories on it. Only the 3→4 upgrade adds the sub-category back on its own; otherwise Settings → reset categories |
-| `sync.test.mjs` "the server only ever receives ciphertext" timed out once under full-suite load | Flaky (timing) | Rerun |
 
 ## Deployment
 
