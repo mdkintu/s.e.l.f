@@ -1,6 +1,6 @@
 # S.E.L.F System State Summary
 
-**Last Updated:** 2026-12-25 (income received in another currency, built on branch `foreign-income`, not deployed yet; schema version 5)
+**Last Updated:** 2026-12-25 (income received in another currency, deployed 01:33 GMT; schema version 5)
 
 ## Tech Stack
 - **Language:** Vanilla JavaScript, ES modules, no build step
@@ -142,10 +142,11 @@ Design: `docs/superpowers/specs/2026-12-22-currency-exchange-design.md`, `docs/s
 
 - **Current:** `self.tergym.com` (Namecheap via FTP, served by LiteSpeed). Upload `index.html`, `.htaccess` (hidden file, goes in the main folder next to `index.html`, not in `js/`), `js/`, `vendor/`, `supabase/`.
 - **Check headers after upload:** `curl -sI https://self.tergym.com/js/sync-worker.js | grep -i content-security-policy` (on since 2026-12-11)
-- **Last Deploy:** 2026-12-25 00:49 GMT, commit `14c1eec` (`js/app.js`: Cash card always shown). Every live JS file and `index.html` match the repo (checked byte for byte).
-- **Before that:** 2026-12-25 00:24 GMT, commit `f6f93df` (currency exchange: new `js/fx.js`; `js/schema.js`, `js/store.js`, `js/insights.js`, `js/search.js`, `js/backup.js`, `index.html`, `js/app.js`). Every live JS file and `index.html` match the repo (checked byte for byte); `Cache-Control: no-cache` on the page; worker CSP header on.
+- **Last Deploy:** 2026-12-25 01:33 GMT, commit `fda565c` (income in another currency, built in `25dce57`: `js/fx.js`, `js/store.js`, `js/search.js`, `js/backup.js`, then `js/app.js`). Every live JS file and `index.html` match the repo (checked byte for byte); `Cache-Control: no-cache` on. The worked example (RF 50,000 counted as USh 180,000, then an RF 20,000 expense = USh 71,500) and the exchange checks pass on the live site, no console errors.
+- **Before that:** 2026-12-25 00:49 GMT, commit `14c1eec` (`js/app.js`: Cash card always shown).
+- **Earlier the same night:** 2026-12-25 00:24 GMT, commit `f6f93df` (currency exchange: new `js/fx.js`; `js/schema.js`, `js/store.js`, `js/insights.js`, `js/search.js`, `js/backup.js`, `index.html`, `js/app.js`). Every live JS file and `index.html` match the repo (checked byte for byte); `Cache-Control: no-cache` on the page; worker CSP header on.
 - **Earlier:** 2026-12-17, commit `35d34f3` (Repaid shows the whole payment; loan card shows what's paid)
-- **Changed since then, upload next** (branch `foreign-income`, in this order): `js/fx.js`, `js/store.js`, `js/search.js`, `js/backup.js`, then `js/app.js` last
+- **Changed since then, upload next:** nothing
 - **Once, after the 2026-12-25 deploy:** Settings → Currency. If it says RWF, change it back to UGX with "Relabel only" (lossless: both have no decimals) before recording an exchange
 - **Deploy tips:**
   - Upload a new module (e.g. `js/loans.js`) before the files that import it, and `js/app.js` last.
